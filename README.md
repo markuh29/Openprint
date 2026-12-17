@@ -1,4 +1,4 @@
-# autoprint – automatischer Rollendruck für den Canon imagePROGRAF PRO-2600
+# OpenPrint – automatischer Rollendruck für den Canon imagePROGRAF PRO-2600
 
 Ersetzt den Layout-Teil einer kommerziellen RIP-Software durch ein eigenes, kostenloses Programm.
 Bestellungen kommen in einen Ordner. Das Programm ordnet sie auf der Rolle an, rechnet die
