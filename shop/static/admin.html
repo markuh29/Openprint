@@ -11,7 +11,7 @@
 <div class="proto-bar">Admin-Prototyp · ohne Login, nur lokal · <a href="/">zum Shop</a></div>
 <header class="site">
   <span class="logo"><img src="/static/logo-mark.png" alt="" width="48" height="40">Admin</span>
-  <nav><a href="/admin" class="active">Bestellungen &amp; Druck</a><a href="/admin/anlaesse">Anlässe</a></nav>
+  <nav><a href="/admin" class="active">Bestellungen &amp; Druck</a><a href="/admin/anlaesse">Anlässe</a><a href="/admin/abgeschlossen">Abgeschlossen</a></nav>
   <button type="button" class="btn" id="reload">Aktualisieren</button>
 </header>
 <main>
@@ -44,13 +44,37 @@
       <h2>Papiere</h2>
       <p class="muted small">«im Shop bestellbar»: Kunden können es bestellen. «nur intern»: nicht im Shop, aber für Anlässe
         (Events) wählbar, z. B. teures Fine-Art-Papier oder Einzelblätter. Bestellungen für ein abgewähltes Papier werden trotzdem gedruckt.
-        Ein ganz neues Papier zuerst in <code>papers.toml</code> eintragen (ICC-Profil, Druckertreiber), dann erscheint es hier.</p>
+        Ein neues Papier legt ihr unten mit «Papier hinzufügen» an (als Rolle oder nur als Einzelblätter), danach ICC-Profil
+        hochladen und im «Lager» den Bestand eintragen. Papiere nur als Einzelblatt kann man auch im Shop anbieten: Kunden sehen
+        dann nur Grössen, für die ein Blatt an Lager ist, und die Bestellungen warten an der Druckstation am Drucker-PC.</p>
       <p class="muted small">Preise: Ihr tragt die Preise eurer Kalkulation ein. Jede Grösse im Shop wird nach ihrer Fläche
         zwischen den zwei nächsten Kalkulationspreisen eingerechnet und auf 50 Rappen gerundet; unter der Postkarte gilt der
         Postkartenpreis. Die Liste darunter zeigt das Ergebnis nach dem Speichern.</p>
       <div id="paperList"></div>
       <button type="button" class="btn primary" id="savePapers">Speichern</button>
       <p id="paperMsg" class="small" hidden></p>
+      <details id="newPaperBox" style="margin-top:16px">
+        <summary><strong id="newPaperTitle">Papier hinzufügen</strong></summary>
+        <form id="newPaper" class="new-paper">
+          <label class="field">Name <input name="name" required maxlength="80" placeholder="z. B. Hahnemühle Photo Rag 308"></label>
+          <div class="field">Art
+            <div style="display:flex;gap:18px;align-items:center">
+            <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="kind" value="roll" checked> Rolle</label>
+            <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="kind" value="sheet"> nur Einzelblätter</label></div></div>
+          <label class="field" id="npWidthBox">Rollenbreite (mm) <input name="roll_width_mm" type="number" min="1" step="0.1" placeholder="610"></label>
+          <label class="field">Beschreibung <textarea name="description" rows="2" maxlength="300"></textarea></label>
+          <label class="field">Farbwiedergabe <select name="intent"><option value="relative">relativ farbmetrisch</option><option value="perceptual">wahrnehmungsorientiert</option></select></label>
+          <details><summary class="small">Druckerwarteschlangen (Windows, nur wenn das Papier eigene Treibereinstellungen braucht)</summary>
+            <label class="field small">Rolle <input name="windows_queue" maxlength="120"></label>
+            <label class="field small">Rolle randlos <input name="windows_queue_borderless" maxlength="120"></label>
+            <label class="field small">Einzelblatt <input name="windows_queue_sheet" maxlength="120"></label>
+            <label class="field small">Einzelblatt randlos <input name="windows_queue_sheet_borderless" maxlength="120"></label>
+            <p class="muted small">Leer: die Warteschlange aus printer.toml / config.toml.</p></details>
+          <div class="buttons"><button type="submit" class="btn primary" id="npSave">Hinzufügen</button>
+            <button type="button" class="link" id="npCancel" hidden>Abbrechen</button></div>
+          <p class="muted small">Neue Papiere sind zuerst «nur intern». Der Drucker-PC kennt sie ab seinem nächsten Lauf.</p>
+        </form>
+      </details>
     </section>
 
     <section class="panel" style="margin-top:24px">

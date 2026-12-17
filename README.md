@@ -136,7 +136,31 @@ eine Anmeldung. `OPENPRINT_SECRET_KEY` hält die Anmeldung über einen Neustart.
   Name, Beschreibung und Preis pro Format. Interne Papiere (z. B. teures Fine-Art oder Einzelblätter)
   sieht kein Kunde, sie sind nur für Anlässe wählbar. In `papers.toml` gibt `intern = true` den Anfang vor.
   Gespeichert in `shop/papers.json` im lokalen Ordner; ohne Eintrag gelten die Werte aus
-  `config.toml`. Ein neues Papier kommt zuerst in `printers/<modell>/papers.toml` (ICC-Profil, Druckerwarteschlange).
+  `config.toml`.
+- **Abgeschlossen** (`/admin/abgeschlossen`): Sobald eine Bestellung «abgeholt» (oder abgebrochen) ist,
+  verschwindet sie aus «Bestellungen & Druck» und ihre Drucke aus der Liste «Drucke»; sie steht dann hier,
+  mit Suche (Nr., Name, E-Mail) und Monatsfilter. Darüber das **Druckbuch**: pro Monat alle Drucke
+  (Shop, Nachdrucke, Anlässe) nach Grösse, Papier und Rolle/Einzelblatt, dazu die Druckfläche, die
+  verbrauchten Rollenmeter pro Papier und die Blätter pro Format (Düsenpflege separat). «CSV» lädt den
+  Monat als Tabelle (Monat; Grösse; Papier; Medium; Drucke) für Excel.
+- **Papier hinzufügen:** im Admin unter «Papiere» als Rolle (mit Breite) oder «nur Einzelblätter»,
+  dazu Beschreibung, Farbwiedergabe und bei Bedarf eigene Windows-Druckerwarteschlangen. Neue Papiere
+  sind zuerst «nur intern».
+- **Blattpapier im Shop:** Ein Papier nur als Einzelblatt kann auch «im Shop bestellbar» sein (Preise wie
+  bei Rollenpapier). Kunden sehen dann nur die Grössen, für die ein Blattformat an Lager ist, das den Druck
+  samt Schnittmarken fasst; ist kein passendes Blatt da, verschwindet das Papier aus dem Shop. Grössen
+  unter dem kleinsten Blatt, das der Drucker einzieht (PRO-2600: 15,24 × 20,32 cm, 5 mm Spielraum, also
+  ab 15 × 20 cm), gibt es auf Einzelblatt nie: 10×15 käme auf ein 15×20-Blatt, die Hälfte wäre Abfall.
+  Das gilt auch für Gäste bei Anlässen und für die Zuordnung im Eingang. Solche
+  Drucke kommen nie in einen Drucklauf: Der Drucker-PC legt sie (Status «station») auf das kleinste
+  passende Blatt an Lager, mehrere auf einen Bogen, sobald sie da sind, und zeigt sie an der
+  Druckstation als «Shop-Bestellung auf Einzelblatt» mit Abholtermin. Kommen weitere Bestellungen dazu,
+  werden die wartenden Bogen neu gefüllt. Gedruckt wird erst, wenn dort jemand das Blatt einlegt und
+  bestätigt; die Blätter werden vom Lager abgezogen. «Nicht drucken» stellt die Drucke zurück (in der
+  Übersicht wieder freigeben); nach einem Fehler kommen sie von selbst wieder an die Druckstation.
+  Gespeichert in `steuerung/papiere.json`; der Drucker-PC kennt sie ab seinem nächsten Lauf.
+  Steht ein Name auch in `papers.toml`, gilt `papers.toml`. Danach ICC-Profil hochladen und im «Lager»
+  den Bestand eintragen. Ein Papier kann eine Rolle und mehrere Blattformate haben (Bestand pro Format).
 - Druckerei: eingelegtes Papier, «PDF-Layout bauen» (zeigt, was der nächste Drucklauf drucken würde),
   «Drucklauf simulieren» (nur Testmodus: stellt die Uhr auf den nächsten geplanten Drucklauf und druckt
   genau den Bogen aus der Vorschau; jeder weitere Klick simuliert den Lauf danach), **«Jetzt drucken»** (druckt den nächsten Batch auch bei schlechter Ausnutzung) und pro
@@ -170,8 +194,12 @@ eine Anmeldung. `OPENPRINT_SECRET_KEY` hält die Anmeldung über einen Neustart.
   Auf dem Bogen steht unter jedem Druck, ausserhalb der Schnittmarken:
   `2612-0003-2-k1 · Anna Muster · Abholung 23.01. · 42×29.7 cm` = Bestellung 2612-0003, Position 2,
   Exemplar 1, Kunde, Abholtag, Format. Ist der Text zu lang, wird er kleiner (bis 4 pt) und dann gekürzt.
-- **Lager:** Restlänge jeder Rolle und Einzelblätter je Format, mit Ändern (neue Rolle, gemessener
-  Rest, Blätter dazu). Siehe «Papierlager».
+- **Lager:** Restlänge jeder Rolle (ändern: neue Rolle, gemessener Rest) und pro Papier eine Liste
+  aller Blattformate mit einem Feld für die Anzahl: Zahl = gezählter Bestand, «+10» / «−3» = dazu / weg,
+  dann «Blätter speichern» (oder Enter). Geänderte Felder sind markiert. Siehe «Papierlager».
+  Blattformate (printer.toml, gängig bis A2): 15×20, 20×25 (8×10″), Letter, 20×30 (8×12″), A4, 24×30,
+  28×36 (11×14″), 30×40, 28×43 (11×17″), A3, 30×45, A3+ (13×19″), 40×50, 41×51 (16×20″), 40×60,
+  43×56 (17×22″), A2. Schmaler als 152,4 mm (10×15, 13×18, A5) zieht der PRO-2600 nicht ein.
 - **Papier wechseln:** Braucht ein Abholtermin in den nächsten Tagen ein anderes Papier als das
   eingelegte, steht das rot in der Druckerei, in `status.txt` und im Log.
 
@@ -201,9 +229,17 @@ erst, wenn dort jemand bestätigt (siehe «Druckstation»).
 - **Freigaben und Druckstatus:** pro Freigabe «unterwegs», «wartet am Drucker», «druckt»,
   «gedruckt», «Fehler» oder «abgebrochen». Ein abgebrochener Rollendruck lässt sich «zurück in den Pool» legen.
 - **Einreichen durch Gäste:** «Einreichen offen» gibt einen Code und den Link `/e/<code>`. Gäste
-  laden dort vom eigenen Handy Fotos hoch und wählen Grösse, Papier und Anzahl (aus dem, was ihr
-  erlaubt). Ihr seht die Einreichungen mit Namen und plant sie mit einem Klick ein, auf die Rolle oder
-  auf Einzelblätter. Höchstens 40 Fotos pro Einreichung, je 80 MB. iPhones schicken HEIC als JPEG.
+  gestalten dort vom eigenen Handy jeden Druck mit demselben Editor wie Kunden im Shop: Papier,
+  Grösse, Ausrichtung, Ausschnitt (verschieben, zoomen) oder ganzes Bild, weisser Rand, Anzahl.
+  Angeboten wird nur, was ihr erlaubt **und was an Lager ist**: eine Grösse auf einem Papier nur, wenn
+  dessen Rolle genug hat (nicht in der Reserve) oder ein Blattformat mit Blättern an Lager sie samt
+  Schnittmarken fasst (Einzelblatt erst ab dem kleinsten Blatt des Druckers, 15 × 20 cm). Ein Papier
+  ohne Rolle und ohne passende Blätter ist nicht wählbar.
+  Höchstens 40 Fotos pro Einreichung, je 80 MB, JPEG oder PNG (iPhones schicken HEIC als JPEG).
+- **Eingang:** Jeder eingereichte Druck erscheint mit Name, Grösse, Papier, Anzahl und dpi. Ihr
+  ordnet ihn der Rolle oder einem Blattformat zu; die Auswahl zeigt nur, was an Lager ist und passt.
+  Vorgeschlagen ist die Rolle (oder Einzelblatt, wenn «Vorschlag» so steht); hat das Papier keine Rolle,
+  ist schon das kleinste passende Blatt gewählt. «Alle zuordnen» übernimmt die Auswahl aller Zeilen.
 - **Mehrere Geräte:** Mehrere Admins können gleichzeitig am selben Anlass arbeiten. Hat jemand
   inzwischen etwas geändert, lädt die Seite neu, statt es zu überschreiben.
 

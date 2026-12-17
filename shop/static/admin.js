@@ -1,5 +1,5 @@
 // Admin: orders + print side. Local prototype without login.
-const PRINT_STATUS = { queued: 'wartet', batched: 'im Batch', printed: 'gedruckt', held: 'zurückgestellt' };
+const PRINT_STATUS = { queued: 'wartet', station: 'wartet an der Druckstation (Einzelblatt)', batched: 'im Batch', printed: 'gedruckt', held: 'zurückgestellt' };
 
 async function loadOrders() {
   const orders = await api('/api/admin/orders');
@@ -56,9 +56,13 @@ async function loadOrders() {
   }
   for (const b of $('orders').querySelectorAll('[data-to]')) {
     b.onclick = async () => {
-      const text = b.dataset.to === 'ready' ? 'als abholbereit melden' : 'als abgeholt markieren';
-      if (!confirm(`Bestellung ${b.dataset.no} ${text}?`)) return;
-      try { await api(`/api/admin/orders/${b.dataset.no}/status`, { status: b.dataset.to }); loadOrders(); }
+      const text = b.dataset.to === 'ready' ? 'als abholbereit melden?' : 'als abgeholt markieren? Sie wandert dann zu «Abgeschlossen».';
+      if (!confirm(`Bestellung ${b.dataset.no} ${text}`)) return;
+      try {
+        await api(`/api/admin/orders/${b.dataset.no}/status`, { status: b.dataset.to });
+        if (b.dataset.to === 'picked_up') toast(`Bestellung ${b.dataset.no} ist jetzt unter «Abgeschlossen».`);
+        loadOrders(); loadQueue();
+      }
       catch (err) { alert(err.message); }
     };
   }
@@ -460,7 +464,8 @@ function showPapers({ papers, points, sizes }) {
         <span class="muted small">CHF</span></div>
       <p class="sale-prices small">${p.sale_cents
         ? '<span class="muted">Ergibt im Shop:</span> ' + sizes.map((s, i) => `${cm(s[0])}×${cm(s[1])}&nbsp;<strong>${money(p.sale_cents[i])}</strong>`).join(' · ')
-        : (p.use === 'shop' ? '<span class="warn small">Preise unvollständig: so nicht im Shop</span>' : '<span class="muted">Ohne Preise: nicht im Shop.</span>')}</p>
+        : (p.use === 'shop' ? '<span class="warn small">Preise unvollständig: so nicht im Shop</span>' : '<span class="muted">Ohne Preise: nicht im Shop.</span>')}
+        ${p.roll ? '' : '<br><span class="muted">Nur Einzelblätter: Kunden sehen nur Grössen, für die ein Blatt an Lager ist. Bestellungen warten an der Druckstation, bis jemand das Blatt einlegt.</span>'}</p>
       <div class="icc-row small">
         <span>ICC-Profil: ${p.icc
           ? `<strong>${esc(p.icc.name)}</strong> <span class="muted">(${p.icc.source === 'upload' ? 'hochgeladen' : 'aus papers.toml'}, ${esc(p.icc.file)})</span>`
@@ -468,8 +473,11 @@ function showPapers({ papers, points, sizes }) {
         <label class="link">${p.icc ? 'ersetzen' : 'hochladen'}<input type="file" accept=".icc,.icm" data-icc="${esc(p.id)}" hidden></label>
         ${p.icc && p.icc.source === 'upload' ? `<button type="button" class="link" data-icc-remove="${esc(p.id)}">entfernen</button>` : ''}
       </div>
-      <span class="muted small">${esc(p.id)} · Rolle ${p.roll_width_mm} mm</span>
+      <span class="muted small">${esc(p.id)} · ${p.roll ? `Rolle ${p.roll_width_mm} mm` : 'nur Einzelblätter'}
+        ${p.source === 'online' ? ` · online angelegt · <button type="button" class="link" data-edit-paper="${esc(p.id)}">Art, Breite, Warteschlangen ändern</button>` : ''}</span>
     </div>`).join('');
+  paperData = papers;
+  for (const b of $('paperList').querySelectorAll('[data-edit-paper]')) b.onclick = () => editPaper(b.dataset.editPaper);
   for (const input of $('paperList').querySelectorAll('[data-icc]')) {
     input.onchange = async () => {
       const fd = new FormData();
@@ -494,6 +502,59 @@ function showPapers({ papers, points, sizes }) {
 }
 
 async function loadPapers() { showPapers(await api('/api/admin/papers')); }
+
+// ---------- add a paper (or change one added here) ----------
+let paperData = [], editingPaper = null;
+const QUEUES = ['windows_queue', 'windows_queue_borderless', 'windows_queue_sheet', 'windows_queue_sheet_borderless'];
+function paperForm(p) {
+  const f = $('newPaper');
+  editingPaper = p ? p.id : null;
+  f.reset();
+  if (p) {
+    f.name.value = p.name; f.description.value = p.description || ''; f.intent.value = p.intent || 'relative';
+    f.kind.value = p.roll ? 'roll' : 'sheet'; f.roll_width_mm.value = p.roll ? p.roll_width_mm : '';
+    for (const k of QUEUES) f[k].value = p.queues?.[k] || '';
+  }
+  $('newPaperTitle').textContent = p ? `${p.name} ändern` : 'Papier hinzufügen';
+  $('npSave').textContent = p ? 'Speichern' : 'Hinzufügen';
+  $('npCancel').hidden = !p;
+  npKind();
+}
+function editPaper(id) {
+  paperForm(paperData.find((p) => p.id === id));
+  $('newPaperBox').open = true;
+  $('newPaperBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function npKind() { $('npWidthBox').hidden = $('newPaper').kind.value !== 'roll'; }
+for (const radio of $('newPaper').querySelectorAll('[name=kind]')) radio.onchange = npKind;
+$('npCancel').onclick = () => paperForm(null);
+$('newPaper').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = $('newPaper');
+  const body = { name: f.name.value, kind: f.kind.value, roll_width_mm: f.roll_width_mm.value,
+    description: f.description.value, intent: f.intent.value };
+  for (const k of QUEUES) body[k] = f[k].value;
+  const msg = $('paperMsg');
+  try {
+    let data;
+    if (editingPaper) {
+      const r = await fetch(`/api/admin/papers/${encodeURIComponent(editingPaper)}/details`,
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      msg.textContent = 'Gespeichert. Der Drucker-PC übernimmt es beim nächsten Lauf.';
+    } else {
+      data = await api('/api/admin/papers/new', body);
+      msg.textContent = `«${body.name}» angelegt (nur intern). Jetzt ICC-Profil hochladen und im «Lager» den Bestand eintragen.`;
+    }
+    showPapers(data);
+    paperForm(null);
+    $('newPaperBox').open = false;
+    msg.className = 'small q-good';
+    if (typeof loadStock === 'function') loadStock();
+  } catch (err) { msg.className = 'small warn'; msg.textContent = err.message; }
+  msg.hidden = false;
+};
 
 $('savePapers').onclick = async () => {
   const papers = [...$('paperList').children].map((row) => {

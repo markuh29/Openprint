@@ -128,7 +128,9 @@ def _first_paper(cfg: Config) -> str:
 
 def _first_format(cfg: Config) -> str | None:
     spec = cfg.model.sheets if cfg.model else None
-    return spec.formats[0].id if spec and spec.formats else None
+    if not spec or not spec.formats:
+        return None
+    return "a4" if spec.format("a4") else spec.formats[0].id
 
 
 def _normalize(cfg: Config, job: dict) -> dict:
@@ -328,7 +330,10 @@ def thumb_path(cfg: Config, job_id: str, photo_id: str) -> Path:
 
 
 def effective_dpi(photo: dict, item: dict) -> float:
-    dpi_w, dpi_h = photo["px_w"] / (item["w"] / 25.4), photo["px_h"] / (item["h"] / 25.4)
+    border = float(item.get("border_mm") or 0)
+    crop = item.get("crop") or {"w": 1.0, "h": 1.0}
+    w, h = max(item["w"] - 2 * border, 1.0), max(item["h"] - 2 * border, 1.0)
+    dpi_w, dpi_h = photo["px_w"] * crop["w"] / (w / 25.4), photo["px_h"] * crop["h"] / (h / 25.4)
     return min(dpi_w, dpi_h) if item.get("fit", "fill") == "fill" else max(dpi_w, dpi_h)
 
 
@@ -342,10 +347,11 @@ def _num(value, low: float, high: float, what: str) -> float:
     return round(v, 1)
 
 
-def _oriented(photo: dict, w, h) -> tuple[float, float]:
-    """The size turned to the photo's orientation (a landscape photo gets a landscape print)."""
+def _oriented(photo: dict, w, h, keep: bool = False) -> tuple[float, float]:
+    """The size turned to the photo's orientation (a landscape photo gets a landscape print).
+    keep: the orientation was chosen (guests crop their photo in the editor)."""
     w, h = _num(w, 10, 3000, "Breite"), _num(h, 10, 3000, "Höhe")
-    if (photo["px_w"] > photo["px_h"]) != (w > h) and w != h and photo["px_w"] != photo["px_h"]:
+    if not keep and (photo["px_w"] > photo["px_h"]) != (w > h) and w != h and photo["px_w"] != photo["px_h"]:
         w, h = h, w
     return w, h
 
@@ -380,14 +386,19 @@ def _check_roll_item(cfg: Config, item: dict) -> None:
         raise ManualError("Länger als ein Rollenbogen sein darf")
 
 
+def _look(border_mm=0.0, crop=None) -> dict:
+    """White border and crop of a print (guests set them in the editor; checked on upload)."""
+    return {"border_mm": float(border_mm or 0), "crop": dict(crop) if crop else None}
+
+
 def add_to_pool(cfg: Config, job: dict, photo: dict, w, h, paper: str, fit: str = "fill", copies=1,
-                borderless: bool = False) -> dict:
+                borderless: bool = False, border_mm=0.0, crop=None, keep: bool = False) -> dict:
     if paper not in cfg.papers:
         raise ManualError("Unbekanntes Papier")
-    w, h = _oriented(photo, w, h)
+    w, h = _oriented(photo, w, h, keep)
     item = {"id": f"r{job['next_pool']}", "photo": photo["id"], "w": w, "h": h, "paper": paper,
             "fit": "fit" if fit == "fit" else "fill", "copies": int(_num(copies, 1, 100, "Anzahl")),
-            "borderless": bool(borderless), "release": None, "at": db.now_iso()}
+            "borderless": bool(borderless), "release": None, "at": db.now_iso(), **_look(border_mm, crop)}
     _check_roll_item(cfg, item)
     job["next_pool"] += 1
     job["pool"].append(item)
@@ -575,13 +586,14 @@ def _try_place(cfg: Config, job: dict, sheet: dict, item: dict) -> bool:
 
 
 def _place(cfg: Config, job: dict, photo: dict, w, h, fit: str, copies, sheet_id: str | None,
-           medium: dict | None = None, item_id: str | None = None) -> list[dict]:
+           medium: dict | None = None, item_id: str | None = None, border_mm=0.0, crop=None,
+           keep: bool = False) -> list[dict]:
     """Put a photo on single sheets at the first free spot: the given sheet first, then other sheets
     of the same medium, then an empty one, else a new sheet. Released sheets are left alone.
     medium: format, paper and borderless wanted (default: those of the given sheet)."""
     start = next((s for s in job["sheets"] if s["id"] == sheet_id), None)
     medium = clean_medium(cfg, medium or (start["medium"] if start else {**job["medium"], "paper": _first_paper(cfg)}))
-    w, h = _oriented(photo, w, h)
+    w, h = _oriented(photo, w, h, keep)
     copies = int(_num(copies, 1, 100, "Anzahl"))
     busy = _released_sheets(cfg, job)
     key = json.dumps(medium, sort_keys=True)
@@ -590,7 +602,7 @@ def _place(cfg: Config, job: dict, photo: dict, w, h, fit: str, copies, sheet_id
         if sum(len(s["items"]) for s in job["sheets"]) >= MAX_ITEMS:
             raise ManualError(f"Höchstens {MAX_ITEMS} Drucke auf Einzelblättern")
         item = {"id": item_id if item_id and n == 0 else _next_item_id(job), "photo": photo["id"], "w": w, "h": h,
-                "x": 0, "y": 0, "rot": False, "fit": "fit" if fit == "fit" else "fill"}
+                "x": 0, "y": 0, "rot": False, "fit": "fit" if fit == "fit" else "fill", **_look(border_mm, crop)}
         order = ([start] if start else []) + [s for s in job["sheets"] if s is not start]
         same = [s for s in order if json.dumps(s["medium"], sort_keys=True) == key and s["id"] not in busy]
         if any(_try_place(cfg, job, s, item) for s in same):
@@ -738,10 +750,12 @@ def _plan(cfg: Config, job: dict, photo: dict, req: dict) -> None:
                                  if req.get(k) is not None}}
             if not medium.get("paper"):
                 medium["paper"] = _first_paper(cfg)
-        _place(cfg, job, photo, req["w"], req["h"], req.get("fit", "fill"), req.get("copies", 1), req.get("sheet"), medium)
+        _place(cfg, job, photo, req["w"], req["h"], req.get("fit", "fill"), req.get("copies", 1), req.get("sheet"), medium,
+               border_mm=req.get("border_mm"), crop=req.get("crop"), keep=bool(req.get("keep")))
     else:
         add_to_pool(cfg, job, photo, req["w"], req["h"], req.get("paper") or _first_paper(cfg), req.get("fit", "fill"),
-                    req.get("copies", 1), bool(req.get("borderless")))
+                    req.get("copies", 1), bool(req.get("borderless")), req.get("border_mm"), req.get("crop"),
+                    bool(req.get("keep")))
 
 
 def move_item(cfg: Config, job_id: str, item_id: str, req: dict) -> dict:
@@ -759,7 +773,9 @@ def move_item(cfg: Config, job_id: str, item_id: str, req: dict) -> dict:
         else:
             raise ManualError("Druck nicht gefunden")
         _plan(cfg, job, _photo(job, src["photo"]), {"w": src["w"], "h": src["h"], "fit": src["fit"],
-                                                    "copies": src.get("copies", 1), "paper": src.get("paper"), **req})
+                                                    "copies": src.get("copies", 1), "paper": src.get("paper"),
+                                                    "border_mm": src.get("border_mm"), "crop": src.get("crop"),
+                                                    "keep": bool(src.get("crop")), **req})
     return job
 
 
@@ -868,15 +884,27 @@ def job_by_code(cfg: Config, code: str) -> dict:
     raise ManualError("Einreichen ist für diesen Code nicht (mehr) offen")
 
 
-def guest_info(cfg: Config, job: dict, offered: list[str] | None = None) -> dict:
-    """offered: the papers for events (the shop decides; default all)."""
+def guest_info(cfg: Config, job: dict, offered: list[str] | None = None, overview: dict | None = None) -> dict:
+    """What guests may choose. offered: the papers for events (the shop decides; default all).
+    overview: the paper stock (stock.overview); only papers and sizes that can be printed with
+    what is in stock are offered: on the roll, or on a sheet format with sheets left."""
     s = job["submit"]
     offered = offered if offered is not None else list(cfg.papers)
-    papers = [p for p in (s.get("papers") or offered) if p in offered]
-    return {"name": job["name"], "sizes": s.get("sizes") or shop_sizes(cfg),
-            "papers": [{"id": p, "name": cfg.papers[p].name, "description": cfg.papers[p].description}
-                       for p in papers if p in cfg.papers],
-            "warn_dpi": float(cfg.raw.get("shop", {}).get("warn_dpi", 200)),
+    avail = usable_stock(cfg, overview)
+    sizes = s.get("sizes") or shop_sizes(cfg)
+    papers = []
+    for pid in (s.get("papers") or offered):
+        if pid not in offered or pid not in cfg.papers:
+            continue
+        fit = [n for n, (a, b) in enumerate(sizes) if targets(cfg, job, {"paper": pid, "w": a, "h": b}, avail)]
+        if fit:
+            p = cfg.papers[pid]
+            papers.append({"id": pid, "name": p.name, "description": p.description, "sizes": fit,
+                           "usable_width_mm": max(sizes[n][0] for n in fit)})
+    lay = cfg.layout
+    return {"name": job["name"], "sizes": sizes, "papers": papers,
+            "warn_dpi": float(cfg.raw.get("shop", {}).get("warn_dpi", 200)), "min_dpi": lay.min_effective_dpi,
+            "max_length_mm": max((b for _a, b in sizes), default=lay.max_length_mm),
             "max_files": GUEST_MAX_FILES, "max_mb": GUEST_MAX_BYTES // (1024 * 1024), "max_copies": GUEST_MAX_COPIES}
 
 
@@ -897,46 +925,234 @@ def new_submission(cfg: Config, code: str, name: str, note: str = "") -> dict:
     return sub
 
 
-def add_guest_photo(cfg: Config, code: str, sub_id: str, filename: str, stream, length: int,
-                    w, h, paper: str, fit: str = "fill", copies=1, offered: list[str] | None = None) -> dict:
+def _guest_request(info: dict, item: dict) -> dict:
+    """Check what a guest chose in the editor: paper and size offered, border, crop, copies."""
+    if not isinstance(item, dict):
+        raise ManualError("Ungültige Angaben")
+    paper = next((p for p in info["papers"] if p["id"] == item.get("paper")), None)
+    if paper is None:
+        raise ManualError("Dieses Papier ist hier nicht (mehr) erhältlich")
+    w, h = _num(item.get("width_mm"), 10, 3000, "Breite"), _num(item.get("height_mm"), 10, 3000, "Höhe")
+    if sorted([w, h]) not in [info["sizes"][n] for n in paper["sizes"]]:
+        raise ManualError(f"{w / 10:g}×{h / 10:g} cm gibt es auf {paper['name']} hier nicht (mehr)")
+    fit = "fit" if item.get("fit") == "fit" else "fill"
+    border = _num(item.get("border_mm") or 0, 0, 500, "Rand")
+    if min(w, h) - 2 * border < 20:
+        raise ManualError("Der weisse Rand ist zu breit für diese Grösse")
+    crop = item.get("crop")
+    if crop is not None:
+        if fit != "fill" or not isinstance(crop, dict):
+            raise ManualError("Ungültiger Zuschnitt")
+        try:
+            x, y, cw, ch = (float(crop[k]) for k in ("x", "y", "w", "h"))
+        except (KeyError, TypeError, ValueError):
+            raise ManualError("Ungültiger Zuschnitt") from None
+        if not all(math.isfinite(v) for v in (x, y, cw, ch)) or cw <= 0.01 or ch <= 0.01 \
+                or x < -0.01 or y < -0.01 or x + cw > 1.01 or y + ch > 1.01:
+            raise ManualError("Zuschnitt liegt ausserhalb des Bildes")
+        crop = {"x": round(max(x, 0.0), 5), "y": round(max(y, 0.0), 5),
+                "w": round(min(cw, 1.0), 5), "h": round(min(ch, 1.0), 5)}
+    copies = int(_num(item.get("copies", 1), 1, GUEST_MAX_COPIES, "Anzahl"))
+    return {"w": w, "h": h, "paper": paper["id"], "fit": fit, "border_mm": border, "crop": crop, "copies": copies}
+
+
+def add_guest_photo(cfg: Config, code: str, sub_id: str, filename: str, stream, length: int, item: dict,
+                    offered: list[str] | None = None, overview: dict | None = None) -> dict:
+    """A photo from a guest with what they chose in the editor (item as the shop's editor makes it:
+    paper, width_mm, height_mm, border_mm, fit, crop, copies)."""
     job = job_by_code(cfg, code)
-    info = guest_info(cfg, job, offered)
     sub = next((s for s in job["submissions"] if s["id"] == sub_id), None)
     if sub is None:
         raise ManualError("Einreichung nicht gefunden")
     if len(sub["photos"]) >= GUEST_MAX_FILES:
         raise ManualError(f"Höchstens {GUEST_MAX_FILES} Fotos pro Einreichung")
-    size = sorted([_num(w, 10, 3000, "Breite"), _num(h, 10, 3000, "Höhe")])
-    if size not in info["sizes"]:
-        raise ManualError("Diese Grösse wird hier nicht angeboten")
-    if paper not in [p["id"] for p in info["papers"]]:
-        raise ManualError("Dieses Papier wird hier nicht angeboten")
-    copies = int(_num(copies, 1, GUEST_MAX_COPIES, "Anzahl"))
+    request = _guest_request(guest_info(cfg, job, offered, overview), item)
     photo = _store_photo(cfg, job["id"], filename, stream, length, GUEST_MAX_BYTES)
-    photo.update(submission=sub_id, placed=False,
-                 request={"w": size[0], "h": size[1], "paper": paper, "fit": "fit" if fit == "fit" else "fill",
-                          "copies": copies})
+    photo.update(submission=sub_id, placed=False, request=request)
     with editing(cfg, job["id"]) as job:
         next(s for s in job["submissions"] if s["id"] == sub_id)["photos"].append(photo["id"])
         job["photos"].append(photo)
     return photo
 
 
-def plan_submissions(cfg: Config, job_id: str, sub_id: str | None = None) -> tuple[dict, list[str]]:
-    """Put the photos of a submission (or of all) into the roll pool or onto sheets, as requested."""
+# ---------------------------------------------------------------- what can be printed with the stock
+
+def _format_dims(cfg: Config, key: str) -> tuple[float, float] | None:
+    spec = cfg.model.sheets if cfg.model else None
+    fmt = spec.format(key) if spec else None
+    if fmt:
+        return fmt.width_mm, fmt.height_mm
+    try:
+        a, b = (float(v) for v in key.lower().split("x"))
+    except ValueError:
+        return None
+    return a, b
+
+
+def usable_stock(cfg: Config, overview: dict | None) -> dict[str, dict]:
+    """Per paper what is in stock: the roll (if it may be printed on without a check at the
+    printer) and the sheet formats with sheets left, smallest first. overview: stock.overview of
+    the printer PC, None if there is none yet."""
+    rows = {p["paper"]: p for p in (overview or {}).get("papers", [])}
+    out = {}
+    for p in cfg.papers.values():
+        r = rows.get(p.id) or {}
+        state = r.get("state") or ("blatt" if not p.roll else "unbekannt")
+        roll = p.roll and (state in ("ok", "knapp") or (state == "unbekannt" and not cfg.stock.required))
+        sheets = []
+        for sh in r.get("sheets", []):
+            dims = _format_dims(cfg, sh["format"])
+            if dims and sh["count"] >= 1:
+                sheets.append({"key": sh["format"], "name": sh.get("name") or sh["format"],
+                               "w": dims[0], "h": dims[1], "count": int(sh["count"])})
+        sheets.sort(key=lambda x: x["w"] * x["h"])
+        out[p.id] = {"roll": roll, "state": state, "sheets": sheets}
+    return out
+
+
+def _sheet_medium(cfg: Config, paper: str, key: str) -> dict:
+    spec = cfg.model.sheets if cfg.model else None
+    if spec and spec.format(key):
+        return {"kind": "sheet", "paper": paper, "format": key, "borderless": False}
+    w, h = _format_dims(cfg, key) or (0, 0)
+    return {"kind": "sheet", "paper": paper, "format": "custom", "width_mm": w, "height_mm": h, "borderless": False}
+
+
+def _fits_sheet(cfg: Config, options: dict, paper: str, key: str, w: float, h: float) -> bool:
+    """Does a print fit on this sheet format (inside the printable area, with marks and label)?"""
+    try:
+        pg = page(cfg, clean_medium(cfg, _sheet_medium(cfg, paper, key)), options)
+    except ManualError:
+        return False
+    aw, ah = pg["x1"] - pg["x0"], pg["limit"] - pg["y0"]
+    return (w <= aw and h <= ah) or (h <= aw and w <= ah)
+
+
+def shop_options(cfg: Config) -> dict:
+    """Layout of shop prints on single sheets: crop marks and labels like on the roll."""
+    return {"marks": True, "labels": True, "gutter_mm": cfg.layout.gutter_mm, "snap_mm": 5}
+
+
+SHEET_MIN_SLACK_MM = 5.0     # 15×20 cm still counts as the 6×8″ sheet
+
+
+def sheet_min(cfg: Config) -> tuple[float, float]:
+    """The smallest sheet the printer feeds (short side, long side)."""
+    spec = cfg.model.sheets if cfg.model else None
+    if spec is None:
+        return 0.0, 0.0
+    a, b = spec.width_min_mm, spec.length_min_mm
+    return min(a, b), max(a, b)
+
+
+def sheet_size_ok(cfg: Config, w: float, h: float) -> bool:
+    """May a print of this size be offered on single sheets? Not if it is smaller than the smallest
+    sheet the printer feeds: the rest of the sheet would only be waste (15×10 on a 15×20 sheet)."""
+    a, b = sheet_min(cfg)
+    return min(w, h) >= a - SHEET_MIN_SLACK_MM and max(w, h) >= b - SHEET_MIN_SLACK_MM
+
+
+def sheet_min_text(cfg: Config) -> str:
+    a, b = sheet_min(cfg)
+    return f"{a / 10:.0f} × {b / 10:.0f} cm"
+
+
+def sheet_for(cfg: Config, paper: str, w: float, h: float, avail: dict | None = None) -> str | None:
+    """The smallest sheet format a print fits on: of those in stock (avail from usable_stock), or
+    of all formats of the printer (avail None)."""
+    spec = cfg.model.sheets if cfg.model else None
+    if avail is None:
+        keys = [f.id for f in sorted(spec.formats, key=lambda f: f.width_mm * f.height_mm)] if spec else []
+    else:
+        keys = [sh["key"] for sh in (avail.get(paper) or {}).get("sheets", [])]
+    opts = shop_options(cfg)
+    return next((k for k in keys if _fits_sheet(cfg, opts, paper, k, float(w), float(h))), None)
+
+
+def targets(cfg: Config, job: dict, req: dict, avail: dict) -> list[dict]:
+    """Where a print (paper, w, h) can go with what is in stock: the roll and the sheet formats
+    it fits on (with marks and label), smallest sheet first. Sheets only from the smallest sheet
+    the printer feeds on (sheet_size_ok)."""
+    a = avail.get(req["paper"]) or {}
+    w, h = float(req["w"]), float(req["h"])
+    out = []
+    if a.get("roll"):
+        try:
+            _check_roll_item(cfg, {"paper": req["paper"], "w": w, "h": h, "borderless": False})
+            out.append({"id": "roll", "label": "Rolle"})
+        except ManualError:
+            pass
+    for sh in a.get("sheets", []) if sheet_size_ok(cfg, w, h) else []:
+        if _fits_sheet(cfg, job["options"], req["paper"], sh["key"], w, h):
+            out.append({"id": f"sheet:{sh['key']}", "label": f"Blatt {sh['name']} ({sh['count']} an Lager)"})
+    return out
+
+
+def default_target(job: dict, options: list[dict]) -> str | None:
+    """The suggestion: the roll, unless the event prefers single sheets; a paper without roll (or
+    without roll in stock) gets the smallest sheet it fits on."""
+    ids = [o["id"] for o in options]
+    sheets = [i for i in ids if i.startswith("sheet:")]
+    if job["submit"].get("kind") == "sheet" and sheets:
+        return sheets[0]
+    return "roll" if "roll" in ids else (sheets[0] if sheets else None)
+
+
+def inbox(cfg: Config, job: dict, overview: dict | None) -> list[dict]:
+    """Guest prints not yet assigned, with where they can go now."""
+    avail = usable_stock(cfg, overview)
+    subs = {s["id"]: s["name"] for s in job["submissions"]}
+    out = []
+    for photo in job["photos"]:
+        req = photo.get("request")
+        if not req or photo.get("placed"):
+            continue
+        opts = targets(cfg, job, req, avail)
+        out.append({"photo": photo["id"], "name": photo["name"], "who": subs.get(photo.get("submission"), "Gast"),
+                    "submission": photo.get("submission"), "request": req,
+                    "paper_name": cfg.papers[req["paper"]].name if req["paper"] in cfg.papers else req["paper"],
+                    "dpi": round(effective_dpi(photo, req)), "targets": opts, "default": default_target(job, opts)})
+    return out
+
+
+def assign(cfg: Config, job_id: str, choices: dict, overview: dict | None) -> tuple[dict, list[str]]:
+    """Put guest prints where the print master chose: choices = {photo id: "roll" | "sheet:<format>"
+    | "auto" (the suggestion)}. Only where the stock allows it."""
+    avail = usable_stock(cfg, overview)
     problems = []
     with editing(cfg, job_id, layout=True) as job:
-        kind = job["submit"]["kind"]
         for photo in job["photos"]:
             req = photo.get("request")
-            if not req or photo.get("placed") or (sub_id and photo.get("submission") != sub_id):
+            if photo["id"] not in choices or not req or photo.get("placed"):
                 continue
+            opts = targets(cfg, job, req, avail)
+            want = str(choices[photo["id"]] or "auto")
+            target = default_target(job, opts) if want == "auto" else want
+            if target is None or target not in [o["id"] for o in opts]:
+                problems.append(f"{photo['name']}: {cfg.papers[req['paper']].name if req['paper'] in cfg.papers else req['paper']} "
+                                f"in {req['w'] / 10:g}×{req['h'] / 10:g} cm ist so nicht an Lager")
+                continue
+            plan = {**req, "keep": True}
+            if target == "roll":
+                plan["kind"] = "roll"
+            else:
+                m = _sheet_medium(cfg, req["paper"], target.split(":", 1)[1])
+                plan.update(kind="sheet", **{k: m.get(k) for k in ("format", "width_mm", "height_mm")}, borderless=False)
             try:
-                _plan(cfg, job, photo, {**req, "kind": kind})
+                _plan(cfg, job, photo, plan)
                 photo["placed"] = True
             except ManualError as exc:
                 problems.append(f"{photo['name']}: {exc}")
     return job, problems
+
+
+def plan_submissions(cfg: Config, job_id: str, sub_id: str | None = None,
+                     overview: dict | None = None) -> tuple[dict, list[str]]:
+    """Assign the open prints of a submission (or of all) as suggested."""
+    job = load_job(cfg, job_id)
+    choices = {p["id"]: "auto" for p in job["photos"]
+               if p.get("request") and not p.get("placed") and (not sub_id or p.get("submission") == sub_id)}
+    return assign(cfg, job_id, choices, overview)
 
 
 def remove_submission(cfg: Config, job_id: str, sub_id: str) -> dict:
@@ -1092,6 +1308,7 @@ def release_roll(cfg: Config, paper_id: str, by: str = "") -> str:
             for p in mine:
                 p["release"] = eid
                 items.append({**{k: p[k] for k in ("id", "photo", "w", "h", "fit", "copies", "borderless")},
+                              **_look(p.get("border_mm"), p.get("crop")),
                               "job": job["id"], "job_name": job["name"]})
                 photos[f"{job['id']}/{p['photo']}"] = {**_photo_info(job, p["photo"]), "job": job["id"]}
             job["releases"].insert(0, {"id": eid, "kind": "roll", "at": db.now_iso(), "paper": paper_id,
@@ -1158,6 +1375,8 @@ def _queue(cfg: Config):
 
 def _report(cfg: Config, e: dict) -> None:
     """Tell the online tool what became of a release (only the printer PC writes these)."""
+    if e.get("source") == "shop":                   # made here from shop orders: nothing online to tell
+        return
     _write_json(_result_dir(cfg) / f"{e['id']}.json",
                 {"id": e["id"], "status": e["status"], "message": e.get("message"), "batches": e.get("batches", []),
                  "received_at": e.get("received_at"), "confirmed_at": e.get("confirmed_at"), "done_at": e.get("done_at")})
@@ -1193,6 +1412,8 @@ def take_requests(cfg: Config) -> int:
 
 
 def _photo_path(cfg: Config, info: dict) -> Path:
+    if info.get("path"):                            # a shop order: the image in the print store
+        return Path(info["path"])
     return _dir(cfg, info["job"]) / Path(info["file"]).name
 
 
@@ -1218,18 +1439,27 @@ def _row(cfg: Config, iid: str, paper: str, it: dict, info: dict, job_id: str, j
     return {"item_id": iid, "order_id": f"manuell-{job_id}", "paper_id": paper, "width_mm": it["w"], "height_mm": it["h"],
             "fit": it.get("fit", "fill"), "image_path": str(_photo_path(cfg, info)),
             "source_dpi": round(effective_dpi(info, it), 1), "status": "batched", "batch_id": None,
-            "created_at": now, "ingested_at": now, "note": f"Anlass: {job_name}", "border_mm": 0.0, "crop": None,
+            "created_at": now, "ingested_at": now, "note": f"Anlass: {job_name}", "border_mm": float(it.get("border_mm") or 0),
+            "crop": json.dumps(it["crop"]) if it.get("crop") else None,
             "due": None, "label": label[:80] if labels else None, "reprint_of": None, "reprint_from": None}
 
 
-def _sheet_plan(cfg: Config, e: dict, ids: list[str]):
+def _sheet_plan(cfg: Config, e: dict, ids: list[str], conn: sqlite3.Connection | None = None):
+    """A sheet as a plan. Shop orders (source «shop») print their own items (conn needed); event
+    prints get new rows with the given ids."""
     medium, options, items = e["medium"], e["options"], e["items"]
     pg = page(cfg, medium, options, items)
     placements, rows = [], {}
     for item, iid in zip(items, ids):
         x, y, w, h = _rect(item)
         placements.append(Placement(iid, x, y, w, h, bool(item.get("rot"))))
-        rows[iid] = _row(cfg, iid, medium["paper"], item, e["photos"][item["photo"]], e["job"], e["job_name"])
+        if e.get("source") == "shop":
+            row = conn.execute("SELECT * FROM items WHERE item_id=?", (iid,)).fetchone()
+            if row is None:
+                raise ManualError(f"Druck {iid} gibt es nicht mehr")
+            rows[iid] = dict(row)
+        else:
+            rows[iid] = _row(cfg, iid, medium["paper"], item, e["photos"][item["photo"]], e["job"], e["job_name"])
     area = sum(p.w * p.h for p in placements)
     plan = Plan(paper_id=medium["paper"], item_ids=ids, packing=Packing(placements, pg["h"], "manuell"),
                 length_mm=pg["h"], efficiency=area / (pg["w"] * pg["h"]), should_print=True,
@@ -1273,8 +1503,11 @@ def _roll_plans(cfg: Config, e: dict, skip: set[str] = frozenset(), search: int 
     return plans
 
 
-def _print_plan(cfg: Config, conn: sqlite3.Connection, plan: Plan, rows: dict, geo, sheet: bool, borderless: bool) -> dict:
-    """Build and send one page; its prints go straight into a batch. Call under runner.lock()."""
+def _print_plan(cfg: Config, conn: sqlite3.Connection, plan: Plan, rows: dict, geo, sheet: bool, borderless: bool,
+                medium: str = "roll", existing: bool = False) -> dict:
+    """Build and send one page; its prints go straight into a batch. Call under runner.lock().
+    medium: roll or sheet:<format> (for the print book). existing: the rows are shop prints
+    waiting at the station (status «station»), not new event prints."""
     base = runner.new_batch_id(conn, plan.paper_id) + "_anlass"
     batch_id, n = base, 1
     while conn.execute("SELECT 1 FROM batches WHERE batch_id=?", (batch_id,)).fetchone():
@@ -1282,18 +1515,28 @@ def _print_plan(cfg: Config, conn: sqlite3.Connection, plan: Plan, rows: dict, g
         batch_id = f"{base}{n}"
     cols = list(next(iter(rows.values())))
     conn.execute("BEGIN")
-    conn.execute("INSERT INTO batches(batch_id, paper_id, status, reason, length_mm, efficiency, created_at)"
-                 " VALUES(?,?,'building',?,?,?,?)",
-                 (batch_id, plan.paper_id, plan.reason, plan.length_mm, plan.efficiency, db.now_iso()))
+    conn.execute("INSERT INTO batches(batch_id, paper_id, status, reason, length_mm, efficiency, created_at, medium)"
+                 " VALUES(?,?,'building',?,?,?,?,?)",
+                 (batch_id, plan.paper_id, plan.reason, plan.length_mm, plan.efficiency, db.now_iso(), medium))
     for r in rows.values():
         r["batch_id"] = batch_id
-        conn.execute(f"INSERT INTO items({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [r[c] for c in cols])
+        if existing:
+            if conn.execute("UPDATE items SET status='batched', batch_id=? WHERE item_id=? AND status='station'",
+                            (batch_id, r["item_id"])).rowcount != 1:
+                conn.execute("ROLLBACK")
+                raise ManualError(f"Druck {r['item_id']} wartet nicht mehr an der Druckstation")
+            r["status"] = "batched"
+        else:
+            conn.execute(f"INSERT INTO items({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [r[c] for c in cols])
     conn.execute("COMMIT")
 
     def fail(status: str, message: str) -> dict:
         conn.execute("BEGIN")
         conn.execute("UPDATE batches SET status=?, error=? WHERE batch_id=?", (status, message, batch_id))
-        conn.execute("DELETE FROM items WHERE batch_id=?", (batch_id,))      # never into the queue
+        if not existing:
+            conn.execute("DELETE FROM items WHERE batch_id=?", (batch_id,))      # never into the queue
+        elif status != "unknown":                    # shop prints wait at the station again
+            conn.execute("UPDATE items SET status='station', batch_id=NULL WHERE batch_id=?", (batch_id,))
         conn.execute("COMMIT")
         return {"batch_id": batch_id, "status": status, "message": message}
 
@@ -1375,27 +1618,29 @@ def _summary(cfg: Config, e: dict) -> list[dict]:
     else:
         same: dict[tuple, dict] = {}                 # the same photo in the same size: one row
         for it in e["items"]:
-            key = (it["photo"], it["w"], it["h"], it["fit"])
+            key = (it["photo"], it["w"], it["h"], it["fit"], it.get("border_mm") or 0, json.dumps(it.get("crop")))
             if key in same:
                 same[key]["copies"] += 1
                 continue
             info = e["photos"][it["photo"]]
             same[key] = {"job": e["job"], "photo": it["photo"], "name": info["name"], "who": info.get("submitter"),
                          "event": e["job_name"], "w": it["w"], "h": it["h"], "copies": 1, "fit": it["fit"],
-                         "borderless": e["page"]["borderless"], "dpi": round(effective_dpi(info, it))}
+                         "borderless": e["page"]["borderless"],
+                         "dpi": round(info["dpi"] if info.get("dpi") else effective_dpi(info, it))}
         out = list(same.values())
     return out
 
 
 def station_view(cfg: Config, conn: sqlite3.Connection) -> dict:
     take_requests(cfg)
+    take_shop_sheets(cfg, conn)
     entries = _queue_load(cfg)["entries"]
     waiting = [e for e in entries if e["status"] in OPEN + ACTIVE]
     done = sorted((e for e in entries if e["status"] in FINISHED), key=lambda e: e.get("done_at") or "",
                   reverse=True)[:15]
     out = []
     for e in waiting + done:
-        view = {k: e.get(k) for k in ("id", "kind", "job", "job_name", "sheet_no", "status", "requested_at", "by",
+        view = {k: e.get(k) for k in ("id", "kind", "source", "due", "job", "job_name", "sheet_no", "status", "requested_at", "by",
                                       "confirmed_at", "done_at", "message", "batches", "page")}
         view["load"] = load_instruction(cfg, conn, e)
         view["prints"] = _summary(cfg, e)
@@ -1407,7 +1652,8 @@ def station_view(cfg: Config, conn: sqlite3.Connection) -> dict:
         if e["kind"] == "sheet":
             view["layout"] = {"w": e["page"]["w"], "h": e["page"]["h"],
                               "items": [{"photo": i["photo"], "job": e["job"], "x": i["x"], "y": i["y"], "w": i["w"],
-                                         "h": i["h"], "rot": i.get("rot", False), "fit": i["fit"]} for i in e["items"]]}
+                                         "h": i["h"], "rot": i.get("rot", False), "fit": i["fit"],
+                                         "border_mm": i.get("border_mm") or 0, "crop": i.get("crop")} for i in e["items"]]}
         out.append(view)
     loaded = loaded_paper(cfg, conn)
     return {"waiting": [v for v in out if v["status"] in OPEN + ACTIVE],
@@ -1441,10 +1687,16 @@ def station_action(cfg: Config, conn: sqlite3.Connection, entry_id: str, action:
         if action == "cancel":
             e.update(status="abgebrochen", done_at=db.now_iso(), message="an der Druckstation abgebrochen")
             _report(cfg, e)
+            if e.get("source") == "shop":            # the orders stay: held until someone releases them
+                conn.executemany("UPDATE items SET status='held', note=? WHERE item_id=? AND status='station'",
+                                 [("An der Druckstation abgebrochen", i["id"]) for i in e["items"]])
+                return "Abgebrochen: die Drucke sind zurückgestellt (in der Übersicht wieder freigeben)"
             return "Abgebrochen: online kann er wieder freigegeben werden"
         if action == "retry":
             if e["status"] not in ("fehler", "unklar"):
                 raise ManualError("Nichts zu wiederholen")
+            if e.get("source") == "shop":
+                raise ManualError("Shop-Bestellungen kommen nach einem Fehler von selbst wieder an die Druckstation")
             e.update(status="wartet", confirmed_at=None, done_at=None, message=None)
             _report(cfg, e)
             return "Wartet wieder auf Bestätigung"
@@ -1507,14 +1759,18 @@ def print_entry(cfg: Config, conn: sqlite3.Connection, entry_id: str, wait_secon
             plans = _roll_plans(cfg, e, sent)
             need = sum(p[0].length_mm for p in plans)
         else:
-            plan, rows, geo, pg = _sheet_plan(cfg, e, [f"{e['id']}-{n + 1}" for n in range(len(e["items"]))])
+            ids = ([i["id"] for i in e["items"]] if e.get("source") == "shop"
+                   else [f"{e['id']}-{n + 1}" for n in range(len(e["items"]))])
+            plan, rows, geo, pg = _sheet_plan(cfg, e, ids, conn)
             plans, need = [(plan, rows, geo, pg["borderless"])], 1
         short = stock_problem(cfg, conn, e, need)
         if short:                                   # the whole release fits, or nothing is printed
             raise ManualError(short)
         out = []
         for plan, rows, geo, borderless in plans:
-            r = _print_plan(cfg, conn, plan, rows, geo, sheet=e["kind"] == "sheet", borderless=borderless)
+            r = _print_plan(cfg, conn, plan, rows, geo, sheet=e["kind"] == "sheet", borderless=borderless,
+                            medium=f"sheet:{_sheet_stock_key(e)}" if e["kind"] == "sheet" else "roll",
+                            existing=e.get("source") == "shop")
             out.append(r)
             if r["status"] in ("sent", "unknown"):  # unknown: rather count it
                 if e["kind"] == "roll":
@@ -1554,6 +1810,114 @@ def print_entry(cfg: Config, conn: sqlite3.Connection, entry_id: str, wait_secon
     return f"{e['job_name']} ({e['page']['label']}): {message}"
 
 
+# ---------------------------------------------------------------- shop orders on single sheets
+
+SHOP_JOB = "shop"
+
+
+def _shop_pages(cfg: Config, conn: sqlite3.Connection, rows: list[dict], avail: dict) -> list[tuple]:
+    """Lay out shop prints waiting for single sheets: each on the smallest sheet format in stock it
+    fits on (or of all formats, if none in stock: the station then asks for sheets), packed per
+    paper and format. Prints that fit no sheet are held. → [(paper, format, medium, items)]"""
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        key = sheet_for(cfg, r["paper_id"], r["width_mm"], r["height_mm"], avail) \
+            or sheet_for(cfg, r["paper_id"], r["width_mm"], r["height_mm"])
+        if key is None:
+            conn.execute("UPDATE items SET status='held', note=? WHERE item_id=?",
+                         ("Passt auf kein Einzelblatt des Druckers", r["item_id"]))
+            log.warning("Druck %s passt auf kein Einzelblatt: zurückgestellt", r["item_id"])
+            continue
+        groups.setdefault((r["paper_id"], key), []).append(r)
+    options = shop_options(cfg)
+    pages = []
+    for (paper, key), rs in groups.items():
+        medium = clean_medium(cfg, _sheet_medium(cfg, paper, key))
+        items = {r["item_id"]: {"id": r["item_id"], "photo": r["item_id"], "w": r["width_mm"], "h": r["height_mm"],
+                                "fit": r["fit"], "border_mm": r["border_mm"] or 0.0,
+                                "crop": json.loads(r["crop"]) if r["crop"] else None} for r in rs}
+        for packing, pg in _pack_sheets(cfg, medium, options, list(items.values())):
+            # the prints together in the middle of the printable area, not in a corner
+            used_w = max(pl.x + pl.w for pl in packing.placements)
+            used_h = max(pl.y + pl.h for pl in packing.placements)
+            dx = max(0.0, (pg["x1"] - pg["x0"] - used_w) / 2)
+            dy = max(0.0, (pg["limit"] - pg["y0"] - used_h) / 2)
+            placed = []
+            for pl in packing.placements:
+                it = dict(items[pl.id])
+                it.update(x=round(pg["x0"] + dx + pl.x, 1), y=round(pg["y0"] + dy + pl.y, 1), rot=pl.rotated)
+                placed.append(it)
+            pages.append((paper, key, medium, placed))
+    return pages
+
+
+def take_shop_sheets(cfg: Config, conn: sqlite3.Connection) -> int:
+    """Shop orders on papers without a roll are printed on single sheets at the station: their
+    prints wait as «station» (never in a print run) and are laid out on sheets here. Waiting sheets
+    are laid out anew when prints come or go, so new orders fill the sheets too. Returns the number
+    of sheets waiting at the station."""
+    sheet_papers = [p.id for p in cfg.papers.values() if not p.roll]
+    if sheet_papers:
+        conn.execute(f"UPDATE items SET status='station' WHERE status='queued'"
+                     f" AND paper_id IN ({','.join('?' * len(sheet_papers))})", sheet_papers)
+    rows = [dict(r) for r in conn.execute("SELECT * FROM items WHERE status='station'"
+                                          " ORDER BY COALESCE(due, '9999-12-31'), created_at, item_id")]
+    with _queue(cfg) as q:
+        mine = [e for e in q["entries"] if e.get("source") == "shop"]
+        taken = {i["id"] for e in mine if e["status"] in ACTIVE for i in e["items"]}
+        free = [r for r in rows if r["item_id"] not in taken]
+        try:
+            pages = _shop_pages(cfg, conn, free, usable_stock(cfg, stock.overview(cfg, conn))) if free else []
+        except ManualError as exc:
+            log.warning("Shop-Einzelblätter lassen sich nicht anordnen: %s", exc)
+            return 0
+        sig = json.dumps([[p, k, [(i["id"], i["x"], i["y"], i["rot"]) for i in items]] for p, k, _m, items in pages])
+        waiting = [e for e in mine if e["status"] in OPEN]
+        if sig == q.get("shop_sig") and len(waiting) == len(pages):
+            return len(pages)
+        q["entries"] = [e for e in q["entries"] if not (e.get("source") == "shop" and e["status"] in OPEN)]
+        by_id = {r["item_id"]: r for r in rows}
+        now = db.now_iso()
+        for n, (paper, key, medium, items) in enumerate(pages, 1):
+            pg = page(cfg, medium, shop_options(cfg), items)
+            orders = sorted({by_id[i["id"]]["order_id"] for i in items})
+            dues = sorted(by_id[i["id"]]["due"] for i in items if by_id[i["id"]]["due"])
+            q["entries"].append({
+                "id": _new_entry_id(), "kind": "sheet", "source": "shop", "job": SHOP_JOB,
+                "job_name": "Shop: Bestellung " + ", ".join(orders), "sheet_id": None, "sheet_no": n,
+                "medium": medium, "options": shop_options(cfg), "items": items, "due": dues[0] if dues else None,
+                "photos": {i["id"]: {"path": by_id[i["id"]]["image_path"], "file": Path(by_id[i["id"]]["image_path"]).name,
+                                     "name": f"{i['id']} · {stats_size(i['w'], i['h'])}",
+                                     "submitter": by_id[i["id"]]["label"], "dpi": by_id[i["id"]]["source_dpi"]}
+                           for i in items},
+                "page": {k: pg[k] for k in ("kind", "w", "h", "name", "label", "paper", "paper_name", "borderless")},
+                "requested_at": now, "by": "Shop", "status": "wartet", "received_at": now, "confirmed_at": None,
+                "done_at": None, "message": None, "batches": [], "length_mm": None})
+        q["shop_sig"] = sig
+    if pages:
+        log.info("Druckstation: %d Einzelblatt-Bogen aus Shop-Bestellungen", len(pages))
+    return len(pages)
+
+
+def stats_size(w: float, h: float) -> str:
+    return f"{w / 10:g}×{h / 10:g} cm"
+
+
+def shop_thumb(cfg: Config, conn: sqlite3.Connection, item_id: str) -> Path:
+    """A small picture of a shop print for the station (made once, kept in local tmp)."""
+    row = conn.execute("SELECT image_path FROM items WHERE item_id=?", (item_id,)).fetchone()
+    if row is None:
+        raise ManualError("Druck nicht gefunden")
+    out = cfg.paths.tmp / "station-thumbs" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', item_id)}.jpg"
+    if not out.is_file():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        img, _icc = colorpipe.load(Path(row["image_path"]))
+        img = img.convert("RGB")
+        img.thumbnail((THUMB_PX, THUMB_PX))
+        img.save(out, "JPEG", quality=80)
+    return out
+
+
 def waiting_count(cfg: Config) -> int:
     take_requests(cfg)
     return sum(1 for e in _queue_load(cfg)["entries"] if e["status"] in OPEN)
@@ -1571,8 +1935,9 @@ def release_state(cfg: Config, job: dict) -> list[dict]:
     return out
 
 
-def view(cfg: Config, job: dict, offered: list[str] | None = None) -> dict:
-    """Everything the admin page needs. offered: papers for events (default all)."""
+def view(cfg: Config, job: dict, offered: list[str] | None = None, overview: dict | None = None) -> dict:
+    """Everything the admin page needs. offered: papers for events (default all); overview: the
+    paper stock (what guest prints can be assigned to)."""
     spec = cfg.model.sheets if cfg.model else None
     sizes = shop_sizes(cfg)
     for f in (spec.formats if spec else []):
@@ -1589,6 +1954,7 @@ def view(cfg: Config, job: dict, offered: list[str] | None = None) -> dict:
         "pool": pool,
         "releases": releases,
         "busy_sheets": sorted(_released_sheets(cfg, job)),
+        "inbox": inbox(cfg, job, overview),
         "papers": [{"id": p.id, "name": p.name, "roll_width_mm": p.roll_width_mm, "roll": p.roll,
                     "borderless_roll": borderless_ok(cfg, {"kind": "roll", "paper": p.id})}
                    for p in cfg.papers.values() if offered is None or p.id in offered],

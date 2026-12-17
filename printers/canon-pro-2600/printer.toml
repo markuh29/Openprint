@@ -34,13 +34,28 @@ top_margin_mm = 3
 bottom_margin_mm = 23
 side_margin_mm = 3
 borderless = true                # Einzelblätter randlos (Treiber: randlos), prüfen
-width_min_mm = 203               # eigene Grössen: Breite (prüfen)
+width_min_mm = 152.4             # Canon: Einzelblatt 152,4–610 mm breit (6–24″), 203,2 mm bis 1,6 m lang
+length_min_mm = 203.2            # kürzere Blätter zieht der Drucker nicht ein
 width_max_mm = 610
-length_max_mm = 1600             # prüfen
+length_max_mm = 1600
+# Gängige Blattformate bis A2, nach Fläche. Schmaler als 152,4 mm (10×15, 13×18, A5) zieht der Drucker
+# nicht ein: solche Grössen kommen auf ein grösseres Blatt oder auf die Rolle.
 formats = [
+  { id = "15x20", name = "15×20 cm (6×8″)", width_mm = 152.4, height_mm = 203.2 },
+  { id = "8x10", name = "20×25 cm (8×10″)", width_mm = 203.2, height_mm = 254 },
+  { id = "letter", name = "Letter (8½×11″)", width_mm = 215.9, height_mm = 279.4 },
+  { id = "8x12", name = "20×30 cm (8×12″)", width_mm = 203.2, height_mm = 304.8 },
   { id = "a4", name = "A4", width_mm = 210, height_mm = 297 },
+  { id = "24x30", name = "24×30 cm", width_mm = 240, height_mm = 300 },
+  { id = "11x14", name = "28×36 cm (11×14″)", width_mm = 279.4, height_mm = 355.6 },
+  { id = "30x40", name = "30×40 cm", width_mm = 300, height_mm = 400 },
+  { id = "11x17", name = "28×43 cm (11×17″)", width_mm = 279.4, height_mm = 431.8 },
   { id = "a3", name = "A3", width_mm = 297, height_mm = 420 },
-  { id = "a3plus", name = "A3+", width_mm = 329, height_mm = 483 },
+  { id = "30x45", name = "30×45 cm", width_mm = 300, height_mm = 450 },
+  { id = "a3plus", name = "A3+ (13×19″)", width_mm = 329, height_mm = 483 },
+  { id = "40x50", name = "40×50 cm", width_mm = 400, height_mm = 500 },
+  { id = "16x20", name = "41×51 cm (16×20″)", width_mm = 406.4, height_mm = 508 },
+  { id = "40x60", name = "40×60 cm", width_mm = 400, height_mm = 600 },
+  { id = "17x22", name = "43×56 cm (17×22″)", width_mm = 431.8, height_mm = 558.8 },
   { id = "a2", name = "A2", width_mm = 420, height_mm = 594 },
-  { id = "a1", name = "A1", width_mm = 594, height_mm = 841 },
 ]

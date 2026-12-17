@@ -100,6 +100,34 @@ def set_sheets(cfg: Config, conn: sqlite3.Connection, paper: str, fmt: str, coun
     return f"{p.name} {_format_name(cfg, fmt)}: {total:g} Blätter"
 
 
+def _counts(data: dict) -> list[tuple[str, float, bool]]:
+    """The sheet counts of a list change: {counts: {format: {count, add}}} → [(format, count, add)]."""
+    counts = data.get("counts")
+    if not isinstance(counts, dict) or not counts or len(counts) > 60:
+        raise StockError("Keine Anzahl angegeben")
+    out = []
+    for fmt, v in counts.items():
+        v = v if isinstance(v, dict) else {"count": v}
+        add = bool(v.get("add"))
+        if not fmt or len(str(fmt)) > 30:
+            raise StockError("Unbekanntes Blattformat")
+        out.append((str(fmt), _amount(v.get("count"), MAX_SHEETS, "Anzahl Blätter", whole=True, negative=add), add))
+    return out
+
+
+def set_sheet_counts(cfg: Config, conn: sqlite3.Connection, paper: str, data: dict, by: str = "") -> str:
+    """Several formats of one paper at once (the list in «Lager»): each counted or added."""
+    changes = _counts(data)
+    cfg.paper(paper)
+    for fmt, n, add in changes:                     # check all first: nothing half done
+        old = _row(conn, paper, fmt)
+        if not 0 <= ((old["amount"] if old else 0) + n if add else n) <= MAX_SHEETS:
+            raise StockError(f"{_format_name(cfg, fmt)}: so viele Blätter gibt es nicht")
+    done = [set_sheets(cfg, conn, paper, fmt, n, by, add) for fmt, n, add in changes]
+    name = cfg.paper(paper).name
+    return f"{name}: " + ", ".join(d.removeprefix(name + " ") for d in done)
+
+
 def remove(cfg: Config, conn: sqlite3.Connection, paper: str, fmt: str) -> None:
     """Stop tracking a sheet format (e.g. an own size used once)."""
     conn.execute("DELETE FROM stock WHERE paper_id=? AND format=?", (paper, fmt))
@@ -257,6 +285,8 @@ def apply(cfg: Config, conn: sqlite3.Connection, data: dict) -> str:
         return set_roll(cfg, conn, paper, data.get("mm"), by, bool(data.get("checked")), bool(data.get("new_roll")))
     if kind == "sheets":
         return set_sheets(cfg, conn, paper, str(data.get("format") or ""), data.get("count"), by, bool(data.get("add")))
+    if kind == "sheet_counts":
+        return set_sheet_counts(cfg, conn, paper, data, by)
     if kind == "remove":
         remove(cfg, conn, paper, str(data.get("format") or ""))
         return "entfernt"
@@ -272,9 +302,11 @@ def request(cfg: Config, data: dict) -> dict:
         _amount(data.get("mm"), MAX_ROLL_MM, "Restlänge")
     elif kind == "sheets":
         _amount(data.get("count"), MAX_SHEETS, "Anzahl Blätter", whole=True, negative=bool(data.get("add")))
+    elif kind == "sheet_counts":
+        data = {**data, "counts": {fmt: {"count": n, "add": add} for fmt, n, add in _counts(data)}}
     elif kind != "remove":
         raise StockError("Unbekannte Änderung")
-    clean = {k: data.get(k) for k in ("kind", "paper", "mm", "checked", "new_roll", "format", "count", "add", "by")}
+    clean = {k: data.get(k) for k in ("kind", "paper", "mm", "checked", "new_roll", "format", "count", "add", "counts", "by")}
     clean["requested_at"] = db.now_iso()
     cfg.paths.control.mkdir(parents=True, exist_ok=True)
     name = f"{REQUEST_PREFIX}{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}{secrets.token_hex(2)}.json"

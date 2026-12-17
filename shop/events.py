@@ -9,6 +9,8 @@ Guests hand in photos with the event's code at /e/<code>.
 """
 from __future__ import annotations
 
+import json
+
 from flask import Blueprint, current_app, jsonify, request, send_file, send_from_directory
 
 from autoprint import db, manual, stock
@@ -48,21 +50,16 @@ def _inline(c) -> bool:
 
 
 def _view(c, job: dict) -> dict:
-    data = manual.view(c, job, store.event_papers(c))
+    st = _stock(c)
+    data = manual.view(c, job, store.event_papers(c), st)
     data["pool_all"] = manual.roll_pool(c)
-    data["stock"] = _stock(c)
+    data["stock"] = st
     return data
 
 
 def _stock(c) -> dict | None:
-    if _inline(c):
-        conn = db.connect(c.paths.db)
-        try:
-            return stock.overview(c, conn)
-        finally:
-            conn.close()
-    data = stock.published(c)
-    if data is not None:
+    data = store.stock_overview(c)
+    if data is not None and not _inline(c):
         data["pending"] = stock.pending(c)
     return data
 
@@ -200,7 +197,20 @@ def event_submit(job_id):
 @bp.post("/api/admin/events/<job_id>/submissions/<sub_id>/plan")
 def event_submissions_plan(job_id, sub_id=None):
     c = cfg()
-    job, problems = manual.plan_submissions(c, job_id, sub_id)
+    job, problems = manual.plan_submissions(c, job_id, sub_id, _stock(c))
+    data = _view(c, job)
+    data["warnings"] = problems
+    return jsonify(data)
+
+
+@bp.post("/api/admin/events/<job_id>/assign")
+def event_assign(job_id):
+    """The print master puts guest prints on the roll or on a sheet format: {choices: {photo: target}}."""
+    c = cfg()
+    choices = (request.get_json(silent=True) or {}).get("choices")
+    if not isinstance(choices, dict) or not choices:
+        return error("Nichts gewählt")
+    job, problems = manual.assign(c, job_id, {str(k): str(v) for k, v in choices.items()}, _stock(c))
     data = _view(c, job)
     data["warnings"] = problems
     return jsonify(data)
@@ -301,7 +311,9 @@ def stock_change():
 @bp.get("/api/einreichen/<code>")
 def guest(code):
     c = cfg()
-    return jsonify(manual.guest_info(c, manual.job_by_code(c, code), store.event_papers(c)))
+    info = manual.guest_info(c, manual.job_by_code(c, code), store.event_papers(c), _stock(c))
+    info["borders_mm"] = store.settings(c, with_prices=False).get("borders_mm", [0])
+    return jsonify(info)
 
 
 @bp.post("/api/einreichen/<code>")
@@ -318,8 +330,10 @@ def guest_photo(code, sub_id):
     f = request.files.get("file")
     if f is None:
         return error("Keine Datei")
-    form = request.form
+    try:
+        item = json.loads(request.form.get("item") or "{}")
+    except ValueError:
+        return error("Ungültige Angaben")
     photo = manual.add_guest_photo(c, code, sub_id, f.filename or "foto.jpg", f.stream, _file_length(f),
-                                   form.get("w"), form.get("h"), form.get("paper", ""), form.get("fit", "fill"),
-                                   form.get("copies", 1), store.event_papers(c))
+                                   item, store.event_papers(c), _stock(c))
     return jsonify({"ok": True, "name": photo["name"], "px": [photo["px_w"], photo["px_h"]]})

@@ -23,7 +23,7 @@ from PIL import Image
 
 from autoprint import colorpipe
 from autoprint import db as print_db
-from autoprint import intake
+from autoprint import intake, manual, stock
 from autoprint.config import ONLINE_PAPER_FIELDS, PAPER_ID, Config, read_online_papers, write_online_papers
 
 UPLOAD_ID = re.compile(r"^[a-f0-9]{16}$")
@@ -211,8 +211,6 @@ def set_shop_papers(cfg: Config, data: list) -> list[dict]:
             raise ShopError(f"Unbekanntes Papier «{pid}». Neue Papiere unten mit «Papier hinzufügen» anlegen.")
         name = str(d.get("name") or "").strip()[:80] or known[pid].name
         use = d.get("use") if d.get("use") in USES else ("shop" if d.get("active") else "off")
-        if use == "shop" and not known[pid].roll:
-            raise ShopError(f"{name} gibt es nur als Einzelblatt: der Shop druckt auf der Rolle, also «nur intern»")
         prices = {}
         for f in fmts:
             raw = (d.get("prices") or {}).get(f["id"])
@@ -353,6 +351,26 @@ def shipping_options(cfg: Config, subtotal_cents: int) -> list[dict]:
 
 # ---------------------------------------------------------------- cart lines
 
+def stock_overview(cfg: Config) -> dict | None:
+    """The paper stock: from the printer database in test mode (same computer), otherwise as the
+    printer PC last published it (status/lager.json)."""
+    if cfg.printer.backend == "dryrun":
+        conn = print_db.connect(cfg.paths.db)
+        try:
+            return stock.overview(cfg, conn)
+        finally:
+            conn.close()
+    return stock.published(cfg)
+
+
+def sheet_sizes(cfg: Config, paper_id: str, sizes: list, overview: dict | None) -> list[int]:
+    """Indexes of the sizes a paper without roll can be ordered in now: not smaller than the smallest
+    sheet the printer feeds, and a sheet that holds the print (with crop marks) is in stock."""
+    avail = manual.usable_stock(cfg, overview)
+    return [n for n, (a, b) in enumerate(sizes)
+            if manual.sheet_size_ok(cfg, a, b) and manual.sheet_for(cfg, paper_id, a, b, avail)]
+
+
 def upload_meta(cfg: Config, upload_id: str) -> dict:
     if not UPLOAD_ID.match(str(upload_id)):
         raise ShopError("Ungültiger Upload")
@@ -362,8 +380,9 @@ def upload_meta(cfg: Config, upload_id: str) -> dict:
     return json.loads(meta.read_text(encoding="utf-8"))
 
 
-def check_line(cfg: Config, line: dict) -> dict:
-    """Validate one cart line like the print intake will, so a paid order is never refused."""
+def check_line(cfg: Config, line: dict, overview: dict | None = None) -> dict:
+    """Validate one cart line like the print intake will, so a paid order is never refused.
+    overview: the paper stock, for papers without roll (looked up if not given)."""
     if not isinstance(line, dict):
         raise ShopError("Ungültige Position")
     meta = upload_meta(cfg, line.get("upload_id"))
@@ -380,11 +399,20 @@ def check_line(cfg: Config, line: dict) -> dict:
         raise ShopError("Grösse, Rand oder Anzahl fehlt") from None
     if not (w > 0 and h > 0 and 1 <= copies <= 100):
         raise ShopError("Ungültige Grösse oder Anzahl")
-    usable = cfg.paper(paper).roll_width_mm - 2 * cfg.layout.side_margin_mm
-    if min(w, h) > usable:
-        raise ShopError(f"Zu breit: höchstens {usable / 10:g} cm an der kurzen Seite")
-    if max(w, h) > cfg.layout.max_length_mm - cfg.layout.lead_margin_mm - cfg.layout.trail_margin_mm:
-        raise ShopError("Zu lang")
+    p = cfg.paper(paper)
+    if not p.roll:                                  # single sheets: a sheet that holds it must be in stock
+        if not manual.sheet_size_ok(cfg, w, h):
+            raise ShopError(f"{p.name} gibt es nur als Einzelblatt, erst ab {manual.sheet_min_text(cfg)}")
+        avail = manual.usable_stock(cfg, overview if overview is not None else stock_overview(cfg))
+        if manual.sheet_for(cfg, paper, w, h, avail) is None:
+            raise ShopError(f"{w / 10:g} × {h / 10:g} cm gibt es auf {p.name} zurzeit nicht "
+                            "(kein passendes Blatt an Lager)")
+    else:
+        usable = p.roll_width_mm - 2 * cfg.layout.side_margin_mm
+        if min(w, h) > usable:
+            raise ShopError(f"Zu breit: höchstens {usable / 10:g} cm an der kurzen Seite")
+        if max(w, h) > cfg.layout.max_length_mm - cfg.layout.lead_margin_mm - cfg.layout.trail_margin_mm:
+            raise ShopError("Zu lang")
     if border < 0 or min(w, h) - 2 * border < 20:
         raise ShopError("Weisser Rand zu breit")
     fit = line.get("fit", "fill")
@@ -745,6 +773,8 @@ def _line_status(cfg: Config, pconn: sqlite3.Connection, item_id: str, copies: i
         return "check", "In Prüfung"
     if "batched" in states or "printed" in states:
         return "printing", "Wird gedruckt"
+    if "station" in states:
+        return "queued", "Wartet auf den Druck auf Einzelblatt"
     return "queued", "Wartet auf den nächsten Druck"
 
 
@@ -796,16 +826,54 @@ def thumb_path(cfg: Config, conn: sqlite3.Connection, order_no: str, token: str,
     return shop_dir(cfg) / "orders" / order_no / f"{int(line_no)}_thumb.jpg"
 
 
+DONE = ("picked_up", "cancelled")       # finished orders: tab «Abgeschlossen», not «Bestellungen & Druck»
+
+
+def _admin_row(cfg: Config, conn: sqlite3.Connection, o) -> dict:
+    view = order_view(cfg, conn, o)
+    return ({k: view[k] for k in ("order_no", "token", "status", "status_text", "created_at", "paid_at", "ready_at",
+                                  "picked_up_at", "total_cents", "lines", "pickup_date", "pickup_window")}
+            | {"name": view["customer"]["name"], "email": view["customer"]["email"],
+               "phone": view["customer"].get("phone", ""),
+               "city": f"{view['customer']['zip']} {view['customer']['city']}"})
+
+
 def admin_orders(cfg: Config, conn: sqlite3.Connection) -> list[dict]:
-    out = []
-    for o in conn.execute("SELECT * FROM orders ORDER BY created_at DESC LIMIT 200"):
-        view = order_view(cfg, conn, o)
-        out.append({k: view[k] for k in ("order_no", "token", "status", "status_text", "created_at",
-                                         "total_cents", "lines", "pickup_date", "pickup_window")}
-                   | {"name": view["customer"]["name"], "email": view["customer"]["email"],
-                      "phone": view["customer"].get("phone", ""),
-                      "city": f"{view['customer']['zip']} {view['customer']['city']}"})
-    return out
+    """Orders still to do (not picked up or cancelled), newest first."""
+    rows = conn.execute(f"SELECT * FROM orders WHERE status NOT IN ({','.join('?' * len(DONE))})"
+                        " ORDER BY created_at DESC LIMIT 300", DONE)
+    return [_admin_row(cfg, conn, o) for o in rows]
+
+
+def _local_month(iso: str | None) -> str:
+    return print_db.parse_iso(iso).astimezone().strftime("%Y-%m") if iso else ""
+
+
+def done_orders(cfg: Config, conn: sqlite3.Connection, month: str = "", query: str = "",
+                offset: int = 0, limit: int = 50) -> dict:
+    """Finished orders (picked up or cancelled), newest first; month YYYY-MM by pickup, query in
+    number, name or e-mail. Also the months that have finished orders."""
+    rows = conn.execute(f"SELECT * FROM orders WHERE status IN ({','.join('?' * len(DONE))})"
+                        " ORDER BY COALESCE(picked_up_at, created_at) DESC", DONE).fetchall()
+    months = sorted({_local_month(o["picked_up_at"] or o["created_at"]) for o in rows}, reverse=True)
+    q = " ".join(str(query or "").lower().split())
+    hits = []
+    for o in rows:
+        if month and _local_month(o["picked_up_at"] or o["created_at"]) != month:
+            continue
+        if q:
+            c = json.loads(o["customer"])
+            if q not in " ".join([o["order_no"], o["email"] or "", c.get("name", ""), c.get("email", "")]).lower():
+                continue
+        hits.append(o)
+    offset, limit = max(0, int(offset)), max(1, min(int(limit), 200))
+    return {"orders": [_admin_row(cfg, conn, o) for o in hits[offset:offset + limit]], "total": len(hits),
+            "offset": offset, "limit": limit, "months": months,
+            "total_cents": sum(o["total_cents"] for o in hits if o["status"] == "picked_up")}
+
+
+def active_order_numbers(conn: sqlite3.Connection) -> list[str]:
+    return [r[0] for r in conn.execute(f"SELECT order_no FROM orders WHERE status NOT IN ({','.join('?' * len(DONE))})", DONE)]
 
 
 def advance(conn: sqlite3.Connection, order_no: str, to: str) -> None:

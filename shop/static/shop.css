@@ -316,3 +316,11 @@ textarea { resize: vertical; }
 .stock-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; margin-top: 6px; }
 .stock-form input[type=number] { width: 80px; padding: 4px 6px; }
 .stock-form .btn { padding: 4px 12px; font-size: 13px; }
+
+.sheet-list { margin-top: 4px; }
+.sheet-list summary { cursor: pointer; }
+.sheet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 3px 14px; margin: 6px 0; }
+.sheet-grid label { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.sheet-grid label.has { color: var(--ink); font-weight: 600; }
+.sheet-grid label.changed input { border-color: var(--accent); background: var(--accent-soft); }
+.sheet-grid input { width: 58px; text-align: right; font: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }

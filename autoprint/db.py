@@ -78,6 +78,7 @@ MIGRATIONS = [
     ("items", "reprint_of", "ALTER TABLE items ADD COLUMN reprint_of TEXT"),  # reprint: item_id of the first print
     ("items", "reprint_from", "ALTER TABLE items ADD COLUMN reprint_from TEXT"),  # reprint: the misprint it replaces
     ("batches", "layout", "ALTER TABLE batches ADD COLUMN layout TEXT"),  # JSON: where each print sits (mm)
+    ("batches", "medium", "ALTER TABLE batches ADD COLUMN medium TEXT"),  # roll | sheet:<format> (print book)
 ]
 
 

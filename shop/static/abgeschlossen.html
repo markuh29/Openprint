@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Abgeschlossen · Admin</title>
+  <link rel="icon" href="/static/favicon.png">
+  <link rel="stylesheet" href="/static/shop.css">
+  <style>
+    .book-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .book-head h2 { margin: 0; flex: 1; }
+    .book-head select, .filters select, .filters input { width: auto; font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .stats { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+    .book-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; }
+    .data td.n, .data th.n { text-align: right; white-space: nowrap; }
+    .bar { display: inline-block; height: 8px; border-radius: 4px; background: var(--accent); vertical-align: middle; margin-right: 6px; }
+    .bar.sheet { background: #b08a3c; }
+    .legend { font-size: 12px; color: var(--muted); }
+    .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--accent); margin: 0 4px 0 10px; vertical-align: -1px; }
+    .legend i.sheet { background: #b08a3c; }
+    .filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+    .filters input { min-width: 240px; }
+    tr.month-row { cursor: pointer; }
+    tr.month-row.on td { background: var(--accent-soft); }
+  </style>
+</head>
+<body class="admin">
+<div class="proto-bar">Admin-Prototyp · <a href="/">zum Shop</a></div>
+<header class="site">
+  <span class="logo"><img src="/static/logo-mark.png" alt="" width="48" height="40">Admin</span>
+  <nav><a href="/admin">Bestellungen &amp; Druck</a><a href="/admin/anlaesse">Anlässe</a><a href="/admin/abgeschlossen" class="active">Abgeschlossen</a></nav>
+  <button type="button" class="btn" id="reload">Aktualisieren</button>
+</header>
+<main>
+  <section class="panel" style="margin-top:24px">
+    <div class="book-head">
+      <h2>Druckbuch</h2>
+      <select id="month" aria-label="Monat"></select>
+      <a class="btn" id="csv" href="/api/admin/print-book.csv">CSV</a>
+    </div>
+    <p class="muted small">Alles, was aus dem Drucker kam: Shop-Bestellungen, Nachdrucke und Anlässe. Gezählt im Monat,
+      in dem der Bogen an den Drucker ging.</p>
+    <div id="book"><p class="muted">Lädt …</p></div>
+  </section>
+
+  <section class="panel" style="margin-top:24px">
+    <h2>Monate</h2>
+    <table class="data" id="yearTable"></table>
+  </section>
+
+  <section class="panel" style="margin-top:24px">
+    <h2>Abgeschlossene Bestellungen</h2>
+    <p class="muted small">Bestellungen, die abgeholt (oder abgebrochen) sind. Sie stehen nicht mehr unter «Bestellungen &amp; Druck».</p>
+    <div class="filters">
+      <select id="orderMonth" aria-label="Monat der Abholung"><option value="">alle Monate</option></select>
+      <input id="search" type="search" placeholder="Nr., Name oder E-Mail" aria-label="Suchen">
+      <span class="muted small" id="orderCount"></span>
+    </div>
+    <table class="data">
+      <thead><tr><th>Nr.</th><th>Kunde</th><th>Drucke</th><th class="n">Total</th><th>Bestellt</th><th>Abgeholt</th><th>Status</th></tr></thead>
+      <tbody id="orders"></tbody>
+    </table>
+    <button type="button" class="btn" id="more" hidden>Mehr anzeigen</button>
+  </section>
+</main>
+<script src="/static/common.js"></script>
+<script>
+'use strict';
+let months = [], orders = [], orderTotal = 0;
+const monthName = (m) => new Date(`${m}-01T00:00`).toLocaleDateString('de-CH', { month: 'long', year: 'numeric' });
+const n = (x) => Number(x).toLocaleString('de-CH');
+const meters = (mm) => (mm / 1000).toLocaleString('de-CH', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' m';
+const size = (l) => { const [a, b] = [l.width_mm, l.height_mm].sort((x, y) => x - y); return `${cm(a)}×${cm(b)}`; };
+
+async function loadBook() {
+  months = (await api('/api/admin/print-book')).months;
+  const sel = $('month'), old = sel.value;
+  sel.innerHTML = months.map((m) => `<option value="${m.month}">${monthName(m.month)}</option>`).join('') || '<option value="">noch nichts gedruckt</option>';
+  if (months.some((m) => m.month === old)) sel.value = old;
+  renderMonth();
+  renderYear();
+}
+
+function bars(roll, sheet, max) {
+  const w = (x) => Math.max(x ? 2 : 0, Math.round((x / max) * 120));
+  return `<span class="bar" style="width:${w(roll)}px"></span>${sheet ? `<span class="bar sheet" style="width:${w(sheet)}px"></span>` : ''}`;
+}
+
+function renderMonth() {
+  const m = months.find((x) => x.month === $('month').value);
+  $('csv').href = `/api/admin/print-book.csv${m ? `?month=${m.month}` : ''}`;
+  if (!m) { $('book').innerHTML = '<p class="muted">Noch keine Drucke.</p>'; return; }
+  const rollM = m.roll_used.reduce((s, r) => s + r.mm, 0);
+  const sheets = m.sheets_used.reduce((s, r) => s + r.count, 0);
+  const maxSize = Math.max(...m.sizes.map((s) => s.total), 1), maxPaper = Math.max(...m.papers.map((p) => p.total), 1);
+  $('book').innerHTML = `
+    <div class="stats">
+      <div><span>Drucke</span><strong>${n(m.prints)}</strong></div>
+      <div><span>Shop · Anlässe</span><strong>${n(m.shop)} · ${n(m.events)}</strong></div>
+      <div><span>davon Nachdrucke</span><strong>${n(m.reprints)}</strong></div>
+      <div><span>Rolle · Einzelblatt</span><strong>${n(m.roll)} · ${n(m.sheet)}</strong></div>
+      <div><span>Druckfläche</span><strong>${m.area_m2.toLocaleString('de-CH')} m²</strong></div>
+      <div><span>Rolle verbraucht</span><strong>${meters(rollM)}</strong></div>
+      <div><span>Blätter verbraucht</span><strong>${n(sheets)}</strong></div>
+    </div>
+    <p class="legend"><i></i>Rolle<i class="sheet"></i>Einzelblatt</p>
+    <div class="book-cols">
+      <div><h3>Nach Grösse</h3><table class="data">
+        <thead><tr><th>Grösse</th><th class="n">Rolle</th><th class="n">Blatt</th><th class="n">Total</th><th></th></tr></thead>
+        <tbody>${m.sizes.map((s) => `<tr><td>${esc(s.label)}</td><td class="n">${s.roll || ''}</td><td class="n">${s.sheet || ''}</td>
+          <td class="n"><strong>${s.total}</strong></td><td>${bars(s.roll, s.sheet, maxSize)}</td></tr>`).join('')}</tbody></table></div>
+      <div><h3>Nach Papier</h3><table class="data">
+        <thead><tr><th>Papier</th><th class="n">Rolle</th><th class="n">Blatt</th><th class="n">Total</th><th></th></tr></thead>
+        <tbody>${m.papers.map((p) => `<tr><td>${esc(p.name)}</td><td class="n">${p.roll || ''}</td><td class="n">${p.sheet || ''}</td>
+          <td class="n"><strong>${p.total}</strong></td><td>${bars(p.roll, p.sheet, maxPaper)}</td></tr>`).join('')}</tbody></table></div>
+      <div><h3>Material</h3><table class="data"><tbody>
+        ${m.roll_used.map((r) => `<tr><td>Rolle ${esc(r.name)}</td><td class="n">${meters(r.mm)}</td></tr>`).join('')}
+        ${m.maintenance_mm ? `<tr><td class="muted">davon nicht: Düsenpflege</td><td class="n muted">${meters(m.maintenance_mm)}</td></tr>` : ''}
+        ${m.sheets_used.map((s) => `<tr><td>${esc(s.name)} · ${esc(s.format_name)}</td><td class="n">${n(s.count)} Blatt</td></tr>`).join('')}
+        ${!m.roll_used.length && !m.sheets_used.length ? '<tr><td class="muted">–</td></tr>' : ''}
+      </tbody></table></div>
+    </div>`;
+}
+
+function renderYear() {
+  $('yearTable').innerHTML = months.length ? `<thead><tr><th>Monat</th><th class="n">Drucke</th><th class="n">Shop</th><th class="n">Anlässe</th>
+      <th class="n">Rolle</th><th class="n">Blatt</th><th class="n">Fläche</th><th class="n">Rolle verbraucht</th><th class="n">Blätter</th></tr></thead>
+    <tbody>${months.map((m) => `<tr class="month-row ${m.month === $('month').value ? 'on' : ''}" data-month="${m.month}">
+      <td>${monthName(m.month)}</td><td class="n"><strong>${n(m.prints)}</strong></td><td class="n">${n(m.shop)}</td><td class="n">${n(m.events)}</td>
+      <td class="n">${n(m.roll)}</td><td class="n">${n(m.sheet)}</td><td class="n">${m.area_m2.toLocaleString('de-CH')} m²</td>
+      <td class="n">${meters(m.roll_used.reduce((s, r) => s + r.mm, 0))}</td><td class="n">${n(m.sheets_used.reduce((s, r) => s + r.count, 0))}</td></tr>`).join('')}</tbody>`
+    : '<tbody><tr><td class="muted">Noch keine Drucke.</td></tr></tbody>';
+}
+$('yearTable').onclick = (e) => {
+  const row = e.target.closest('[data-month]');
+  if (row) { $('month').value = row.dataset.month; renderMonth(); renderYear(); scrollTo({ top: 0, behavior: 'smooth' }); }
+};
+$('month').onchange = () => { renderMonth(); renderYear(); };
+
+async function loadOrders(more = false) {
+  const params = new URLSearchParams({ month: $('orderMonth').value, q: $('search').value.trim(), offset: more ? orders.length : 0 });
+  const d = await api(`/api/admin/orders/done?${params}`);
+  orders = more ? orders.concat(d.orders) : d.orders;
+  orderTotal = d.total;
+  const sel = $('orderMonth'), old = sel.value;
+  sel.innerHTML = '<option value="">alle Monate</option>' + d.months.map((m) => `<option value="${m}">${monthName(m)}</option>`).join('');
+  sel.value = old;
+  $('orderCount').textContent = `${d.total} Bestellung(en)${d.total_cents ? ` · ${money(d.total_cents)} abgeholt` : ''}`;
+  $('orders').innerHTML = orders.map((o) => {
+    const count = o.lines.reduce((s, l) => s + l.copies, 0);
+    return `<tr>
+      <td><a href="/#/bestellung/${esc(o.order_no)}/${esc(o.token)}" target="_blank">${esc(o.order_no)}</a></td>
+      <td>${esc(o.name)}<br><span class="muted">${esc(o.email)}</span></td>
+      <td><div class="mini-thumbs">${o.lines.map((l) => `<img src="${l.thumb}" title="${l.copies} × ${size(l)} cm" alt="">`).join('')}</div>
+        <span class="muted">${count} Stück</span></td>
+      <td class="n">${money(o.total_cents)}</td>
+      <td>${date(o.created_at)}</td>
+      <td>${o.picked_up_at ? date(o.picked_up_at) : '–'}</td>
+      <td>${esc(o.status_text)}</td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="muted">Keine abgeschlossenen Bestellungen.</td></tr>';
+  $('more').hidden = orders.length >= orderTotal;
+}
+let searchTimer = null;
+$('search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadOrders(), 250); };
+$('orderMonth').onchange = () => loadOrders();
+$('more').onclick = () => loadOrders(true);
+$('reload').onclick = () => { loadBook(); loadOrders(); };
+loadBook().catch((e) => { $('book').innerHTML = `<p class="warn">${esc(e.message)}</p>`; });
+loadOrders().catch((e) => toast(e.message));
+</script>
+</body>
+</html>

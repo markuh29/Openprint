@@ -47,6 +47,7 @@ class Sheets:
     borderless: bool = False         # can print a single sheet without margins
     width_min_mm: float = 0.0        # custom sizes must stay within these
     width_max_mm: float = 10_000.0
+    length_min_mm: float = 0.0
     length_max_mm: float = 10_000.0
 
     def format(self, format_id: str) -> SheetFormat | None:
@@ -120,7 +121,8 @@ def _load_sheets(folder: str, raw: dict) -> Sheets:
     except (KeyError, TypeError, ValueError) as exc:
         raise PrinterModelError(f"{folder}/printer.toml [sheets]: {exc}") from None
     for f in formats:
-        if not sheets.width_min_mm <= f.width_mm <= sheets.width_max_mm or f.height_mm > sheets.length_max_mm:
+        if not (sheets.width_min_mm <= f.width_mm <= sheets.width_max_mm
+                and sheets.length_min_mm <= f.height_mm <= sheets.length_max_mm):
             raise PrinterModelError(f"{folder}/printer.toml [sheets]: {f.name} liegt ausserhalb der Grenzen")
     return sheets
 

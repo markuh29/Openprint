@@ -53,12 +53,13 @@ $PY tools/testbestellungen.py                         # 8 paid test orders in th
 - Roll prints collect in each job's `pool` (all events, per paper) until «Rollendruck starten» (`release_roll`); the station nests them like a print run. Single sheets are laid out by hand on a grid (absolute positions) and released one by one.
 - Printing inserts items straight as `batched` → `printed` (order_id `manuell-<job>`, ids `<entry>-<n>`). If sending fails they are deleted, so event prints never reach the planner's queue. A retry skips `sent_items`.
 - `render.build(..., sheet=SheetGeometry, rows=dicts)` renders without the queue. `backends.send(..., sheet=, borderless=)` picks `windows_queue[_sheet][_borderless]`.
-- Guests hand in photos at `/e/<code>`. Papers for events: the shop's paper `use` is `shop` or `intern` (`store.event_papers`).
+- Guests hand in photos at `/e/<code>` with the shop's `editor.js` (crop, border, orientation kept: `keep`). Only paper/size pairs that the stock can print are offered (`manual.usable_stock`, `targets`). The print master assigns each guest print in the «Eingang» to `roll` or `sheet:<format>` (`manual.inbox`, `assign`); papers without roll default to the smallest fitting sheet. Papers for events: the shop's paper `use` is `shop` or `intern` (`store.event_papers`).
+- Papers can be added in the admin (`store.save_online_paper` → `steuerung/papiere.json`, merged by `config.load`; papers.toml wins). `roll_width_mm = 0` = sheets only (`Paper.roll` false): no pool, no shop use, no loaded roll.
 - The shop admin has a login only when `OPENPRINT_ADMIN_PASSWORD` is set (`PUBLIC_PREFIXES` stay open).
 
 **Paper stock** (`autoprint/stock.py`, tables `stock`/`stock_log`): roll rest in mm and sheet counts per format, owned by the printer PC DB. Every printed batch/sheet is subtracted. `runner._print` refuses a batch that would cut into `[stock] reserve_mm` (returns «Wartet auf Papier», meta `print_waiting_mode` retries at every tick) unless a measured rest (`checked_mm`, one print) allows it. Unknown stock blocks printing when `required`. Online changes go via `steuerung/lager_*.json`, the state back via `status/lager.json`. Tests set 100 m on every roll in `setUp`.
 
-**Item states:** `queued` → `batched` → `printed`, or `held` when broken.
+**Item states:** `queued` → `batched` → `printed`, or `held` when broken. Shop prints on papers without roll go `queued` → `station` (never planned) and are laid out on the smallest stocked sheet by `manual.take_shop_sheets` (station entries with `source: "shop"`, rebuilt while waiting; printed via `_print_plan(existing=True)`; failure → back to `station`).
 
 **Batch states:** `building` → `sending` → `sent`; also `failed`, `unknown` and `discarded`. `runner.recover()` handles batches left mid-way by a crash.
 
@@ -84,6 +85,7 @@ $PY tools/testbestellungen.py                         # 8 paid test orders in th
 - Paid orders are handed to the printer as inbox files: image first, then JSON. The JSON contract is documented in README «Schnittstelle zum Shop» and is the stable interface for a future Cloudflare Worker.
 - Payment is a test stub until Stripe exists. Stripe keys only from env vars.
 - The admin has no login and is local only.
+- Finished orders (`store.DONE`: picked_up, cancelled) leave `/admin` (orders and the «Drucke» list) for `/admin/abgeschlossen`, which also shows the print book (`autoprint/stats.py`: per month by size, paper and `batches.medium` = `roll` | `sheet:<format>`).
 
 **Reprints:**
 - A new item `<id>-n<k>` gets the same image, crop and due date. Its `reprint_of` is the first print, its `reprint_from` the misprint it replaces.

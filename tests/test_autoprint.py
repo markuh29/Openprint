@@ -1039,7 +1039,11 @@ class EventTests(PipelineTestBase):
         self.assertTrue(send.call_args.kwargs["sheet"])
         self.assertFalse(send.call_args.kwargs["borderless"])
         batch = self.conn.execute("SELECT * FROM batches").fetchone()
-        self.assertEqual((batch["paper_id"], batch["status"]), ("hfa-photorag-308", "sent"))
+        self.assertEqual((batch["paper_id"], batch["status"], batch["medium"]), ("hfa-photorag-308", "sent", "sheet:a4"))
+        from autoprint import stats
+        month = stats.months(self.cfg, self.conn)[0]
+        self.assertEqual((month["sheet"], month["sheets_used"][0]["format_name"], month["sheets_used"][0]["count"]),
+                         (2, "A4", 1))
         self.assertEqual(len(json.loads(batch["layout"])["items"]), 2)
         self.assertIn("Nur noch 0 Blatt", self.station()["waiting"][0]["stock"])
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0], 1)
@@ -1117,6 +1121,24 @@ class EventTests(PipelineTestBase):
         log = self.conn.execute("SELECT reason FROM stock_log ORDER BY rowid DESC LIMIT 1").fetchone()[0]
         self.assertEqual(log, "Blätter dazu")
 
+        # the list in «Lager»: several formats at once, counted or added; all or nothing
+        counts = lambda: {x["format"]: x["count"] for x in stock.overview(self.cfg, self.conn)["papers"][1]["sheets"]}  # noqa: E731
+        stock.request(self.cfg, {"kind": "sheet_counts", "paper": "hfa-photorag-308",
+                                 "counts": {"a4": {"count": 50}, "15x20": {"count": 12}, "a3plus": {"count": 10, "add": True}}})
+        runner.run_once(self.cfg, self.conn)
+        self.assertEqual(counts(), {"a4": 50, "15x20": 12, "a3plus": 25})
+        with self.assertRaises(stock.StockError):
+            stock.apply(self.cfg, self.conn, {"kind": "sheet_counts", "paper": "hfa-photorag-308",
+                                              "counts": {"a4": {"count": 5}, "15x20": {"count": -20, "add": True}}})
+        with self.assertRaises(stock.StockError):
+            stock.request(self.cfg, {"kind": "sheet_counts", "paper": "hfa-photorag-308", "counts": {"a4": {"count": "x"}}})
+        self.assertEqual(counts(), {"a4": 50, "15x20": 12, "a3plus": 25})
+        self.assertIn("15×20 cm (6×8″): 12", stock.apply(self.cfg, self.conn, {"kind": "sheet_counts", "paper": "hfa-photorag-308",
+                                                                              "counts": {"15x20": {"count": 12}}}))
+        spec = self.cfg.model.sheets
+        self.assertEqual(manual_first_format := spec.formats[0].id, "15x20")
+        self.assertTrue(all(f.width_mm >= spec.width_min_mm and f.width_mm * f.height_mm <= 420 * 594 for f in spec.formats))
+
     def test_borderless(self):
         from autoprint import manual, stock
         job = manual.new_job(self.cfg, "Randlos")
@@ -1140,35 +1162,104 @@ class EventTests(PipelineTestBase):
 
     def test_guests_hand_in_photos(self):
         import io
-        from autoprint import manual
+        from autoprint import manual, stock
         job = manual.new_job(self.cfg, "Fest")
         with self.assertRaises(manual.ManualError):
             manual.job_by_code(self.cfg, "ABCDEF")
-        job = manual.set_submit(self.cfg, job["id"], {"open": True, "sizes": [[150, 100]], "papers": ["canon-pro-luster"]})
+        job = manual.set_submit(self.cfg, job["id"], {"open": True, "sizes": [[150, 100], [200, 150]], "papers": ["canon-pro-luster"]})
         code = job["submit"]["code"]
-        info = manual.guest_info(self.cfg, manual.job_by_code(self.cfg, code.lower()))
-        self.assertEqual((info["sizes"], [p["id"] for p in info["papers"]]), ([[100, 150]], ["canon-pro-luster"]))
+        st = lambda: stock.overview(self.cfg, self.conn)  # noqa: E731
+        info = manual.guest_info(self.cfg, manual.job_by_code(self.cfg, code.lower()), overview=st())
+        self.assertEqual((info["sizes"], [p["id"] for p in info["papers"]]), ([[100, 150], [150, 200]], ["canon-pro-luster"]))
+        self.assertEqual(manual.guest_info(self.cfg, job)["papers"], [])          # stock unknown: nothing offered
         with self.assertRaises(manual.ManualError):
             manual.new_submission(self.cfg, code, "  ")
         sub = manual.new_submission(self.cfg, code, "Anna", "für Oma")
         buf = io.BytesIO()
         Image.new("RGB", (1500, 1000)).save(buf, "JPEG")
         data = buf.getvalue()
-        with self.assertRaises(manual.ManualError):
-            manual.add_guest_photo(self.cfg, code, sub["id"], "a.jpg", io.BytesIO(data), len(data), 200, 300, "canon-pro-luster")
-        with self.assertRaises(manual.ManualError):
-            manual.add_guest_photo(self.cfg, code, sub["id"], "a.jpg", io.BytesIO(data), len(data), 100, 150, "hfa-photorag-308")
-        manual.add_guest_photo(self.cfg, code, sub["id"], "a.jpg", io.BytesIO(data), len(data), 100, 150,
-                               "canon-pro-luster", copies=3)
-        job, problems = manual.plan_submissions(self.cfg, job["id"])
+
+        def add(**item):
+            item = {"paper": "canon-pro-luster", "width_mm": 150, "height_mm": 100, "fit": "fill", **item}
+            return manual.add_guest_photo(self.cfg, code, sub["id"], "a.jpg", io.BytesIO(data), len(data), item,
+                                          overview=st())
+        for bad in ({"width_mm": 200, "height_mm": 300}, {"paper": "hfa-photorag-308"}, {"border_mm": 45},
+                    {"crop": {"x": 0.5, "y": 0, "w": 0.8, "h": 1}}, {"fit": "fit", "crop": {"x": 0, "y": 0, "w": 1, "h": 1}}):
+            with self.assertRaises(manual.ManualError):
+                add(**bad)
+        add(copies=3, border_mm=10, crop={"x": 0.1, "y": 0, "w": 0.8, "h": 0.9})   # landscape, as chosen
+        add(width_mm=150, height_mm=200, fit="fit")                                  # portrait on a landscape photo
+        stock.set_sheets(self.cfg, self.conn, "canon-pro-luster", "a4", 20)
+        job = manual.load_job(self.cfg, job["id"])
+        box = manual.inbox(self.cfg, job, st())
+        self.assertEqual([x["default"] for x in box], ["roll", "roll"])
+        self.assertEqual([t["id"] for t in box[0]["targets"]], ["roll"])           # 10×15: too small for a sheet
+        self.assertIn("sheet:a4", [t["id"] for t in box[1]["targets"]])            # 15×20: A4 sheets are in stock too
+        job, problems = manual.assign(self.cfg, job["id"], {box[0]["photo"]: "roll", box[1]["photo"]: "sheet:a4"}, st())
         self.assertEqual(problems, [])
-        self.assertEqual([(p["copies"], p["paper"]) for p in job["pool"]], [(3, "canon-pro-luster")])
-        self.assertEqual(manual.plan_submissions(self.cfg, job["id"])[0]["pool"], job["pool"])   # only once
+        self.assertEqual([(p["w"], p["h"], p["copies"], p["border_mm"], p["crop"]["x"]) for p in job["pool"]],
+                         [(150, 100, 3, 10, 0.1)])
+        self.assertEqual([(s["medium"]["format"], s["items"][0]["w"], s["items"][0]["h"]) for s in job["sheets"]],
+                         [("a4", 150, 200)])
+        self.assertEqual(manual.plan_submissions(self.cfg, job["id"], overview=st())[0]["pool"], job["pool"])  # only once
+
+        # the prints come out with crop and border
+        manual.release_roll(self.cfg, "canon-pro-luster")
+        self.assertIn("1 Bogen gedruckt", self.print_all()[0])
+        from autoprint import stats
+        month = stats.months(self.cfg, self.conn)[0]
+        self.assertEqual((month["events"], month["roll"], month["sizes"][0]["label"]), (3, 3, "10 × 15 cm"))
+        row = self.conn.execute("SELECT border_mm, crop FROM items WHERE order_id = ?", (f"manuell-{job['id']}",)).fetchone()
+        self.assertEqual((row["border_mm"], json.loads(row["crop"])["w"]), (10, 0.8))
+
         manual.set_submit(self.cfg, job["id"], {"open": False})
         with self.assertRaises(manual.ManualError):
             manual.new_submission(self.cfg, code, "Ben")
-        job = manual.remove_submission(self.cfg, job["id"], sub["id"])
-        self.assertEqual((job["photos"], job["pool"]), ([], []))
+        with self.assertRaises(manual.ManualError):                               # printed: stays
+            manual.remove_submission(self.cfg, job["id"], sub["id"])
+
+    def test_guests_get_only_what_is_in_stock(self):
+        import io
+        from autoprint import config, manual, stock
+        config.write_online_papers(self.cfg, {"baryta-a": {"name": "Baryta Blatt", "roll_width_mm": 0, "intern": True}})
+        self.cfg = config.load(self.dir / "config.toml")
+        self.assertFalse(self.cfg.papers["baryta-a"].roll)
+        self.assertEqual(self.cfg.papers["baryta-a"].source, "online")
+        job = manual.new_job(self.cfg, "Vernissage")
+        job = manual.set_submit(self.cfg, job["id"], {"open": True, "sizes": [[100, 150], [150, 200], [200, 300], [400, 500]]})
+        st = lambda: stock.overview(self.cfg, self.conn)  # noqa: E731
+        offer = lambda: {p["id"]: p["sizes"] for p in manual.guest_info(self.cfg, job, overview=st())["papers"]}  # noqa: E731
+        self.assertNotIn("baryta-a", offer())                                     # no sheets yet
+        self.assertEqual(offer()["canon-pro-luster"], [0, 1, 2, 3])                # the roll takes every size
+        self.assertEqual(next(p for p in st()["papers"] if p["paper"] == "baryta-a")["state"], "blatt")
+        with self.assertRaises(stock.StockError):
+            stock.set_roll(self.cfg, self.conn, "baryta-a", 10_000)
+        with self.assertRaises(manual.ManualError):                               # no roll: no pool
+            manual.add_to_pool(self.cfg, manual.load_job(self.cfg, job["id"]), self.photo(job), 100, 150, "baryta-a")
+        stock.set_sheets(self.cfg, self.conn, "baryta-a", "a4", 10)
+        stock.set_sheets(self.cfg, self.conn, "baryta-a", "a3plus", 2)
+        self.assertEqual(offer()["baryta-a"], [1, 2])          # 10×15 below the smallest sheet, 40×50 on none
+        stock.set_sheets(self.cfg, self.conn, "baryta-a", "a3plus", 0)
+        self.assertEqual(offer()["baryta-a"], [1])                                 # 20×30 needed the A3+ sheets
+        stock.set_roll(self.cfg, self.conn, "canon-pro-luster", 500)               # roll in the reserve
+        self.assertNotIn("canon-pro-luster", offer())
+
+        code = job["submit"]["code"]
+        sub = manual.new_submission(self.cfg, code, "Mia")
+        buf = io.BytesIO()
+        Image.new("RGB", (1000, 1500)).save(buf, "JPEG")
+        data = buf.getvalue()
+        manual.add_guest_photo(self.cfg, code, sub["id"], "m.jpg", io.BytesIO(data), len(data),
+                               {"paper": "baryta-a", "width_mm": 150, "height_mm": 200, "copies": 2}, overview=st())
+        with self.assertRaises(manual.ManualError):                               # below the smallest sheet
+            manual.add_guest_photo(self.cfg, code, sub["id"], "m.jpg", io.BytesIO(data), len(data),
+                                   {"paper": "baryta-a", "width_mm": 100, "height_mm": 150}, overview=st())
+        box = manual.inbox(self.cfg, manual.load_job(self.cfg, job["id"]), st())
+        self.assertEqual(([t["id"] for t in box[0]["targets"]], box[0]["default"]), (["sheet:a4"], "sheet:a4"))
+        job, problems = manual.plan_submissions(self.cfg, job["id"], overview=st())
+        self.assertEqual(problems, [])
+        self.assertEqual([(s["medium"]["paper"], s["medium"]["format"], len(s["items"])) for s in job["sheets"]],
+                         [("baryta-a", "a4", 1), ("baryta-a", "a4", 1)])
 
     def test_preview_and_cleanup(self):
         from autoprint import cleanup, manual

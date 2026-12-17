@@ -223,6 +223,7 @@ def status(cfg, conn) -> dict:
         "printer": {"id": cfg.model.id, "name": cfg.model.name} if cfg.model else None,
         "backend": cfg.printer.backend,
         "loaded_paper": paper,
+        "paper_names": {p.id: p.name for p in cfg.papers.values()},
         "papers": [{"id": p.id, "name": p.name, "roll_width_mm": p.roll_width_mm}
                    for p in cfg.papers.values() if p.roll],          # what can be loaded as a roll
         "counts": counts,
@@ -491,6 +492,9 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "stock"]:
                 return self._json(self._with_db(stock.overview))
             if len(parts) == 3 and parts[0] == "station-thumb":
+                if parts[1] == manual.SHOP_JOB:
+                    path = self._with_db(lambda c, conn: manual.shop_thumb(c, conn, parts[2]))
+                    return self._file(path, "image/jpeg")
                 return self._file(manual.thumb_path(self._cfg(), parts[1], parts[2]), "image/jpeg")
             return self._json({"error": "Nicht gefunden"}, 404)
         except (UiError, manual.ManualError) as exc:

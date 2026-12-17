@@ -100,12 +100,13 @@ def recover(conn: sqlite3.Connection) -> None:
         conn.execute("COMMIT")
 
 
-def new_batch_id(conn: sqlite3.Connection, paper_id: str) -> str:
+def new_batch_id(conn: sqlite3.Connection, paper_id: str, suffix: str = "") -> str:
+    """A new batch id: time and paper, plus suffix (e.g. «_duesenpflege»); -2, -3 … if taken."""
     base = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{paper_id}"
-    batch_id, n = base, 1
+    batch_id, n = base + suffix, 1
     while conn.execute("SELECT 1 FROM batches WHERE batch_id=?", (batch_id,)).fetchone():
         n += 1
-        batch_id = f"{base}-{n}"
+        batch_id = f"{base}-{n}{suffix}"
     return batch_id
 
 
@@ -403,6 +404,7 @@ def run_once(cfg: Config, conn: sqlite3.Connection, force: bool = False, check_n
     take_reprint_requests(cfg, conn)
     from . import manual                              # releases of events for the «Druckstation»
     manual.take_requests(cfg)
+    manual.take_shop_sheets(cfg, conn)               # shop orders on papers without roll: single sheets
     for iid in got.accepted:
         log.info("Neu in der Warteschlange: %s", iid)
     for name, reason in got.rejected:
@@ -538,8 +540,8 @@ def _print(cfg: Config, conn: sqlite3.Connection, plan: planner.Plan, manual_rea
         return f"{WAITING}: {short}"
     batch_id = new_batch_id(conn, plan.paper_id)
     conn.execute("BEGIN")
-    conn.execute("INSERT INTO batches(batch_id, paper_id, status, reason, length_mm, efficiency, created_at)"
-                 " VALUES(?,?,'building',?,?,?,?)",
+    conn.execute("INSERT INTO batches(batch_id, paper_id, status, reason, length_mm, efficiency, created_at, medium)"
+                 " VALUES(?,?,'building',?,?,?,?,'roll')",
                  (batch_id, plan.paper_id, plan.reason if plan.should_print else manual_reason,
                   plan.length_mm, plan.efficiency, db.now_iso()))
     conn.executemany("UPDATE items SET status='batched', batch_id=? WHERE item_id=? AND status='queued'",
@@ -588,14 +590,14 @@ def _maintenance(cfg: Config, conn: sqlite3.Connection, idle: float) -> str:
     paper_id = planner.loaded_paper(cfg, conn)
     if not paper_id:
         return "Nichts zu drucken (kein Papier eingelegt)."
-    batch_id = new_batch_id(conn, paper_id) + "_duesenpflege"
+    batch_id = new_batch_id(conn, paper_id, "_duesenpflege")
     reason = f"Düsenpflege: Drucklauf ohne Bestellungen, seit {idle:.1f} Tagen nicht gedruckt"
     short = stock.roll_check(cfg, conn, paper_id, cfg.layout.min_length_mm)
     if short:
         stock.block(conn, paper_id, short)
         return f"Düsenpflege übersprungen. {WAITING}: {short}"
-    conn.execute("INSERT INTO batches(batch_id, paper_id, status, reason, length_mm, efficiency, created_at)"
-                 " VALUES(?,?,'building',?,?,0,?)",
+    conn.execute("INSERT INTO batches(batch_id, paper_id, status, reason, length_mm, efficiency, created_at, medium)"
+                 " VALUES(?,?,'building',?,?,0,?,'roll')",
                  (batch_id, paper_id, reason, cfg.layout.min_length_mm, db.now_iso()))
     files = render.build_maintenance(cfg, cfg.paper(paper_id), batch_id)
     conn.execute("UPDATE batches SET status='sending', pdf_path=?, preview_path=? WHERE batch_id=?",

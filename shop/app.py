@@ -7,7 +7,9 @@ the inbox as image + JSON.
 """
 from __future__ import annotations
 
+import csv
 import hmac
+import io
 import json
 import os
 import secrets
@@ -18,12 +20,12 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory, session
+from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory, session
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from autoprint import backends, colorpipe, db, intake, planner, render, runner  # noqa: E402
+from autoprint import backends, colorpipe, db, intake, planner, render, runner, stats  # noqa: E402
 from autoprint.config import Layout, Paper, Triggers, load, write_trigger_overrides  # noqa: E402
 
 from . import events, payments, store  # noqa: E402
@@ -122,14 +124,21 @@ def admin():
 def api_config():
     c = cfg()
     s = store.settings(c)
-    papers = []
+    papers, overview = [], None
     for p in store.shop_papers(c):
         if not p["active"]:
             continue
-        papers.append({"id": p["id"], "name": p["name"], "description": p["description"],
-                       "usable_width_mm": p["roll_width_mm"] - 2 * c.layout.side_margin_mm,
-                       "from_cents": min(store.unit_cents(c, p["id"], *size) for size in s["sizes"]),
-                       "prices": [store.unit_cents(c, p["id"], *size) for size in s["sizes"]]})
+        entry = {"id": p["id"], "name": p["name"], "description": p["description"],
+                 "usable_width_mm": p["roll_width_mm"] - 2 * c.layout.side_margin_mm,
+                 "prices": [store.unit_cents(c, p["id"], *size) for size in s["sizes"]]}
+        if not p["roll"]:                           # single sheets: only sizes with a sheet in stock
+            overview = overview if overview is not None else store.stock_overview(c)
+            sizes = store.sheet_sizes(c, p["id"], s["sizes"], overview)
+            if not sizes:
+                continue
+            entry.update(sizes=sizes, sheet=True, usable_width_mm=max(s["sizes"][n][0] for n in sizes))
+        entry["from_cents"] = min(entry["prices"][n] for n in entry.get("sizes", range(len(s["sizes"]))))
+        papers.append(entry)
     return jsonify({
         "name": s["name"], "papers": papers, "sizes": s["sizes"],
         "borders_mm": s["borders_mm"],
@@ -393,8 +402,18 @@ def _sorting_list(c, items: list[str]) -> list[dict]:
 
 
 def _queue(c, conn) -> list[dict]:
+    """The prints still to do: not printed yet, or printed for an order not picked up yet. Picked-up
+    orders are in «Abgeschlossen», event prints on the events page."""
+    sconn = store.connect(c)
+    try:
+        active = store.active_order_numbers(sconn)
+    finally:
+        sconn.close()
+    marks = ",".join("?" * len(active))
     rows = conn.execute("SELECT item_id, order_id, paper_id, width_mm, height_mm, border_mm, fit, status,"
-                        " source_dpi, batch_id, note FROM items ORDER BY ingested_at DESC LIMIT 100").fetchall()
+                        " source_dpi, batch_id, note FROM items WHERE status != 'printed'"
+                        + (f" OR order_id IN ({marks})" if active else "")
+                        + " ORDER BY ingested_at DESC LIMIT 300", active).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -406,6 +425,54 @@ def api_admin_orders():
         return jsonify(store.admin_orders(c, conn))
     finally:
         conn.close()
+
+
+@app.get("/admin/abgeschlossen")
+def admin_done():
+    return send_from_directory(app.static_folder, "abgeschlossen.html")
+
+
+@app.get("/api/admin/orders/done")
+def api_admin_orders_done():
+    """Picked-up and cancelled orders: «Abgeschlossen»."""
+    c = cfg()
+    a = request.args
+    try:
+        offset = int(a.get("offset") or 0)
+    except ValueError:
+        offset = 0
+    conn = store.connect(c)
+    try:
+        return jsonify(store.done_orders(c, conn, a.get("month", ""), a.get("q", ""), offset))
+    finally:
+        conn.close()
+
+
+@app.get("/api/admin/print-book")
+def api_print_book():
+    """What was printed per month: sizes, papers, roll or sheet, material used."""
+    c = cfg()
+    conn = db.connect(c.paths.db)
+    try:
+        return jsonify({"months": stats.months(c, conn)})
+    finally:
+        conn.close()
+
+
+@app.get("/api/admin/print-book.csv")
+def api_print_book_csv():
+    c = cfg()
+    month = request.args.get("month", "")
+    conn = db.connect(c.paths.db)
+    try:
+        rows = stats.csv_rows(c, conn, month or None)
+    finally:
+        conn.close()
+    buf = io.StringIO()
+    csv.writer(buf, delimiter=";").writerows(rows)
+    name = f"druckbuch-{month or 'alle'}.csv"
+    return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.post("/api/admin/orders/<order_no>/status")
@@ -434,7 +501,7 @@ def api_queue():
                         "forced_other_paper": planner.forced_on_other_paper(c, conn, runner.pending_order_requests(c)),
                         "loaded_paper": planner.loaded_paper(c, conn),
                         "printer": {"id": c.model.id, "name": c.model.name} if c.model else None,
-                        "papers": [{"id": p.id, "name": p.name} for p in c.papers.values()]})
+                        "papers": [{"id": p.id, "name": p.name} for p in c.papers.values() if p.roll]})
     finally:
         conn.close()
 
@@ -445,6 +512,8 @@ def api_loaded_paper():
     paper = (request.get_json(silent=True) or {}).get("paper")
     if paper not in c.papers:
         return error("Unbekanntes Papier")
+    if not c.papers[paper].roll:
+        return error(f"{c.papers[paper].name} gibt es nur als Einzelblatt")
     conn = db.connect(c.paths.db)
     try:
         db.set_meta(conn, "loaded_paper", paper)

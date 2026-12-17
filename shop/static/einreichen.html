@@ -7,16 +7,16 @@
   <link rel="icon" href="/static/favicon.png">
   <link rel="stylesheet" href="/static/shop.css">
   <style>
-    main { max-width: 620px; padding-top: 24px; }
+    main { padding-top: 24px; }
     .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; margin-bottom: 18px; }
+    .who { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+    @media (max-width: 700px) { .who { grid-template-columns: 1fr; } .stage { height: 380px; } }
     .field input, .field select, .field textarea { font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
-    .item { display: grid; grid-template-columns: 72px 1fr; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
-    .item:first-child { border-top: 0; }
-    .item img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; background: #eee; }
-    .item .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-    .item select, .item input { font: inherit; font-size: 14px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; width: 100%; }
-    .item .state { font-size: 13px; grid-column: 1 / -1; }
-    .pick { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 26px; text-align: center; color: var(--muted); cursor: pointer; }
+    .line { display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+    .line:first-child { border-top: 0; }
+    .line img { width: 64px; height: 64px; object-fit: contain; background: #eee; border-radius: 6px; }
+    .line .state { font-size: 13px; }
+    .queue { font-size: 14px; }
   </style>
 </head>
 <body>
@@ -25,25 +25,79 @@
   <div class="panel" id="closed" hidden><p id="closedMsg"></p></div>
   <div id="form" hidden>
     <div class="panel">
-      <p class="lead" style="margin-top:0">Lade deine Fotos hoch und wähle für jedes Grösse, Papier und Anzahl. Wir drucken sie am Anlass.</p>
-      <label class="field">Dein Name <input id="name" autocomplete="name" required maxlength="60"></label>
-      <label class="field" style="margin-top:10px">Notiz (optional) <textarea id="note" rows="2" maxlength="300"></textarea></label>
+      <p class="lead" style="margin-top:0">Lade deine Fotos hoch und gestalte jeden Druck: Papier, Grösse, Ausschnitt, Rand und Anzahl. Wir drucken sie am Anlass.</p>
+      <div class="who">
+        <label class="field">Dein Name <input id="name" autocomplete="name" required maxlength="60"></label>
+        <label class="field">Notiz (optional) <input id="note" maxlength="300"></label>
+      </div>
     </div>
-    <div class="panel">
-      <label class="pick" id="pick">Fotos auswählen
-        <input type="file" id="files" accept="image/jpeg,image/png" multiple hidden></label>
+
+    <div id="drop" class="drop">
+      <input id="file" type="file" accept="image/jpeg,image/png" multiple hidden>
+      <p id="dropText"><strong>Fotos hierher ziehen</strong> oder <button type="button" class="link" data-pick>Fotos wählen</button></p>
       <p class="muted small" id="limits"></p>
-      <div id="items"></div>
+      <p class="queue" id="queue" hidden></p>
+    </div>
+
+    <div id="editor" class="editor" hidden>
+      <div class="stage-col">
+        <div id="stage" class="stage">
+          <div id="paper" class="paper">
+            <div id="area" class="area"><img id="photo" alt="" draggable="false"></div>
+          </div>
+        </div>
+        <div class="zoom-row" id="zoomRow">
+          <span class="muted">Zoom</span>
+          <input id="zoom" type="range" min="1" max="4" step="0.01" value="1">
+          <button type="button" class="link" id="center">Zentrieren</button>
+        </div>
+        <p class="hint" id="hint"></p>
+      </div>
+      <div class="options">
+        <label class="field">Papier <select id="paperSel"></select></label>
+        <p class="muted small" id="paperInfo" hidden></p>
+        <label class="field">Grösse <select id="sizeSel"></select></label>
+        <div class="field custom" id="customRow" hidden>
+          <input id="customW" type="number" min="5" step="0.1" placeholder="Breite"> ×
+          <input id="customH" type="number" min="5" step="0.1" placeholder="Höhe"> cm
+        </div>
+        <div class="field">Ausrichtung
+          <div class="seg" id="orient"><button type="button" data-v="hoch">Hochformat</button><button type="button" data-v="quer">Querformat</button></div>
+        </div>
+        <div class="field">Bild
+          <div class="seg" id="mode"><button type="button" data-v="fill">Zuschneiden</button><button type="button" data-v="fit">Ganzes Bild</button></div>
+        </div>
+        <label class="field">Weisser Rand <select id="borderSel"></select></label>
+        <label class="field">Anzahl <input id="copies" type="number" min="1" value="1"></label>
+        <div class="facts">
+          <div><span>Format</span><strong id="factSize">–</strong></div>
+          <div><span>Bildfläche</span><strong id="factArea">–</strong></div>
+          <div><span>Druckqualität</span><strong id="factDpi">–</strong></div>
+        </div>
+        <p id="warn" class="warn" hidden></p>
+        <button type="button" id="addBtn" class="btn primary block">Zur Einreichung hinzufügen</button>
+        <button type="button" id="variantBtn" class="link small">Dieses Foto nochmals in anderer Variante</button>
+        <button type="button" id="skipBtn" class="link small">Foto weglassen</button>
+      </div>
+    </div>
+
+    <div class="panel" id="linesPanel" hidden>
+      <h2 style="margin-top:0">Deine Drucke</h2>
+      <div id="lines"></div>
     </div>
     <button type="button" class="btn primary big block" id="send" disabled>Einreichen</button>
     <p class="small" id="msg"></p>
   </div>
 </main>
 <script src="/static/common.js"></script>
+<script src="/static/editor.js"></script>
 <script>
 'use strict';
 const code = location.pathname.split('/').pop();
-let info = null, items = [], subId = null;
+let info = null, editor = null, subId = null;
+let lines = [];          // prints to hand in: {file, thumb, item, label, done, state, error}
+let waiting = [];        // picked files not yet in the editor
+let current = null;      // {file, url} in the editor
 
 async function start() {
   try {
@@ -53,50 +107,97 @@ async function start() {
   }
   $('title').textContent = info.name;
   document.title = `Fotos einreichen · ${info.name}`;
+  if (!info.papers.length) {
+    $('closed').hidden = false;
+    $('closedMsg').textContent = 'Im Moment ist kein Papier an Lager. Bitte später nochmals versuchen.';
+    return;
+  }
   $('form').hidden = false;
-  $('limits').textContent = `Bis ${info.max_files} Fotos, je höchstens ${info.max_mb} MB.`;
+  $('limits').textContent = `JPEG oder PNG, bis ${info.max_mb} MB pro Foto, bis ${info.max_files} Fotos.`;
+  $('copies').max = info.max_copies;
+  editor = new Editor({ papers: info.papers, sizes: info.sizes, borders_mm: info.borders_mm, custom: false,
+    min_dpi: info.min_dpi, warn_dpi: info.warn_dpi, max_length_mm: info.max_length_mm }, onChange);
 }
 
-function sizeOptions() {
-  return info.sizes.map((s) => `<option value="${s[0]}x${s[1]}">${cm(s[0])} × ${cm(s[1])} cm</option>`).join('');
+function onChange(ed) {
+  $('addBtn').disabled = !ed.ok;
+  const p = info.papers.find((x) => x.id === ed.s.paper);
+  $('paperInfo').textContent = p?.description || '';
+  $('paperInfo').hidden = !p?.description;
 }
-function render() {
-  $('items').innerHTML = items.map((it, i) => `<div class="item" data-i="${i}"><img src="${it.url}" alt="">
-    <div class="opts">
-      <select data-k="size">${sizeOptions()}</select>
-      <select data-k="paper">${info.papers.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
-      <select data-k="fit"><option value="fill">füllend (zugeschnitten)</option><option value="fit">ganzes Bild</option></select>
-      <input type="number" data-k="copies" min="1" max="${info.max_copies}" value="${it.copies}" aria-label="Anzahl">
-      <span class="state ${it.error ? 'warn' : 'muted'}">${esc(it.error || it.state || it.dpi || '')}</span>
-    </div></div>`).join('');
-  for (const row of $('items').children) {
-    const it = items[row.dataset.i];
-    for (const el of row.querySelectorAll('[data-k]')) {
-      if (it[el.dataset.k] !== undefined) el.value = it[el.dataset.k];
-      el.onchange = () => { it[el.dataset.k] = el.value; check(it); render(); };
-    }
-  }
-  $('send').disabled = !items.length || items.every((x) => x.done);
+
+function pick(files) {
+  const room = info.max_files - lines.length - waiting.length - (current ? 1 : 0);
+  const ok = [...files].filter((f) => /^image\/(jpeg|png)$/.test(f.type));
+  if (ok.length < files.length) toast('Nur JPEG oder PNG');
+  if (ok.length > room) toast(`Höchstens ${info.max_files} Fotos`);
+  waiting.push(...ok.slice(0, Math.max(0, room)));
+  if (!current) next();
+  showQueue();
 }
-function check(it) {
-  if (!it.px) return;
-  const [a, b] = it.size.split('x').map(Number);
-  const long = Math.max(...it.px), short = Math.min(...it.px);
-  const dpi = it.fit === 'fill' ? Math.min(long / (b / 25.4), short / (a / 25.4)) : Math.max(long / (b / 25.4), short / (a / 25.4));
-  it.dpi = dpi < info.warn_dpi ? `Achtung: nur ${Math.round(dpi)} dpi, wird unscharf` : '';
+
+function next() {
+  const file = waiting.shift();
+  if (!file) { current = null; $('editor').hidden = true; showQueue(); return; }
+  if (file.size > info.max_mb * 1024 * 1024) { toast(`${file.name}: grösser als ${info.max_mb} MB`); next(); return; }
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    current = { file, url };
+    $('editor').hidden = false;
+    const keep = editor.up ? { paper: editor.s.paper, sizeIdx: editor.s.sizeIdx, border: editor.s.border, mode: editor.s.mode } : null;
+    requestAnimationFrame(() => {
+      editor.load({ preview_url: url, width_px: img.naturalWidth, height_px: img.naturalHeight, filename: file.name });
+      if (keep) { Object.assign(editor.s, keep); editor.update(); }
+      $('editor').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    showQueue();
+  };
+  img.onerror = () => { toast(`${file.name}: lässt sich nicht öffnen`); next(); };
+  img.src = url;
 }
-$('files').onchange = () => {
-  for (const f of [...$('files').files].slice(0, info.max_files - items.length)) {
-    const it = { file: f, url: URL.createObjectURL(f), size: `${info.sizes[0][0]}x${info.sizes[0][1]}`, paper: info.papers[0]?.id,
-      fit: 'fill', copies: 1 };
-    const img = new Image();
-    img.onload = () => { it.px = [img.naturalWidth, img.naturalHeight]; check(it); render(); };
-    img.src = it.url;
-    items.push(it);
-  }
-  $('files').value = '';
+
+function showQueue() {
+  const n = waiting.length;
+  $('queue').hidden = !current && !n;
+  $('queue').innerHTML = current ? `Jetzt: <strong>${esc(current.file.name)}</strong>${n ? ` · danach noch ${n} Foto(s)` : ''}` : '';
+}
+
+function add(again) {
+  if (!editor.ok || !current) return;
+  const item = editor.item();
+  delete item.upload_id;
+  const paper = info.papers.find((p) => p.id === item.paper);
+  lines.push({ file: current.file, thumb: editor.thumb(160), item,
+    label: `${cm(item.width_mm)} × ${cm(item.height_mm)} cm · ${paper.name}${item.border_mm ? ` · ${cm(item.border_mm)} cm Rand` : ''}`
+      + `${item.fit === 'fit' ? ' · ganzes Bild' : ''} · ${item.copies}×` });
+  toast('Hinzugefügt');
+  if (!again) next();
   render();
+}
+
+function render() {
+  $('linesPanel').hidden = !lines.length;
+  $('lines').innerHTML = lines.map((l, i) => `<div class="line"><img src="${l.thumb}" alt="">
+    <div><strong>${esc(l.file.name)}</strong><br><span class="small">${esc(l.label)}</span><br>
+      <span class="state ${l.error ? 'warn' : l.done ? 'q-good' : 'muted'}">${esc(l.error || l.state || '')}</span></div>
+    ${l.done ? '' : `<button type="button" class="link" data-del="${i}">entfernen</button>`}</div>`).join('');
+  $('send').disabled = !lines.some((l) => !l.done);
+}
+
+$('lines').onclick = (e) => {
+  const i = e.target.dataset.del;
+  if (i !== undefined) { lines.splice(Number(i), 1); render(); }
 };
+$('addBtn').onclick = () => add(false);
+$('variantBtn').onclick = () => add(true);
+$('skipBtn').onclick = () => next();
+$('drop').onclick = (e) => { if (e.target.closest('[data-pick]')) $('file').click(); };
+$('file').onchange = () => { pick($('file').files); $('file').value = ''; };
+$('drop').ondragover = (e) => { e.preventDefault(); $('drop').classList.add('over'); };
+$('drop').ondragleave = () => $('drop').classList.remove('over');
+$('drop').ondrop = (e) => { e.preventDefault(); $('drop').classList.remove('over'); pick(e.dataTransfer.files); };
+
 $('send').onclick = async () => {
   const name = $('name').value.trim();
   if (!name) { $('name').focus(); return toast('Bitte deinen Namen angeben'); }
@@ -105,24 +206,24 @@ $('send').onclick = async () => {
     if (!subId) subId = (await api(`/api/einreichen/${encodeURIComponent(code)}`, { name, note: $('note').value })).id;
   } catch (e) { $('msg').className = 'small warn'; $('msg').textContent = e.message; $('send').disabled = false; return; }
   let ok = 0;
-  for (const it of items) {
-    if (it.done) continue;
-    it.state = 'wird hochgeladen …'; it.error = ''; render();
-    const [w, h] = it.size.split('x');
+  for (const l of lines) {
+    if (l.done) continue;
+    l.state = 'wird hochgeladen …'; l.error = ''; render();
     const fd = new FormData();
-    fd.append('file', it.file);
-    for (const [k, v] of Object.entries({ w, h, paper: it.paper, fit: it.fit, copies: it.copies })) fd.append(k, v);
+    fd.append('file', l.file);
+    fd.append('item', JSON.stringify(l.item));
     try {
       const res = await fetch(`/api/einreichen/${encodeURIComponent(code)}/${subId}/photos`, { method: 'POST', body: fd });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || `Fehler ${res.status}`);
-      it.done = true; it.state = 'eingereicht ✓'; ok += 1;
-    } catch (e) { it.error = e.message; }
+      l.done = true; l.state = 'eingereicht ✓'; ok += 1;
+    } catch (e) { l.error = e.message; }
     render();
   }
-  const failed = items.filter((x) => !x.done).length;
+  const failed = lines.filter((l) => !l.done).length;
   $('msg').className = failed ? 'small warn' : 'small q-good';
-  $('msg').textContent = failed ? `${failed} Foto(s) nicht eingereicht, siehe oben. Nochmals versuchen?` : `Danke, ${name}! ${ok} Foto(s) eingereicht. Weitere Fotos kannst du jederzeit dazu auswählen.`;
+  $('msg').textContent = failed ? `${failed} Druck(e) nicht eingereicht, siehe oben. Nochmals versuchen?`
+    : `Danke, ${name}! ${ok} Druck(e) eingereicht. Weitere Fotos kannst du jederzeit dazu wählen.`;
   render();
 };
 start();

@@ -125,8 +125,12 @@ function fill(sel, options, keep = true) {
 function renderDefaults() {
   for (const b of $('kindSeg').children) b.classList.toggle('on', b.dataset.kind === kind);
   fill($('dSize'), [...V.sizes.map((s) => [`${s[0]}x${s[1]}`, `${cm(s[0])} × ${cm(s[1])} cm`]), ['custom', 'eigene Grösse …']]);
-  fill($('dPaper'), V.papers.map((p) => [p.id, `${p.name} (Rolle ${p.roll_width_mm} mm)`]));
-  fill($('dFormat'), V.sheet_formats.map((f) => [f.id, `${f.name} (${f.width_mm}×${f.height_mm})`]));
+  fill($('dPaper'), V.papers.filter((p) => kind === 'sheet' || p.roll)
+    .map((p) => [p.id, p.roll ? `${p.name} (Rolle ${p.roll_width_mm} mm)` : `${p.name} (nur Einzelblätter)`]));
+  const st = (V.stock?.papers || []).find((x) => x.paper === $('dPaper').value);
+  const count = (id) => st?.sheets.find((x) => x.format === id)?.count;
+  fill($('dFormat'), V.sheet_formats.map((f) => [f.id, `${f.name} (${f.width_mm}×${f.height_mm}) · `
+    + (count(f.id) ? `${count(f.id)} an Lager` : 'nicht an Lager')]));
   $('dCustomBox').hidden = $('dSize').value !== 'custom';
   $('dFormatBox').hidden = kind !== 'sheet';
   const paper = V.papers.find((p) => p.id === $('dPaper').value);
@@ -230,13 +234,14 @@ function renderSubmit() {
   const subs = V.job.submissions;
   const open = (sub) => V.job.photos.filter((p) => p.submission === sub.id && !p.placed).length;
   $('submit').innerHTML = `
-    <p class="muted small">Gäste laden ihre Fotos mit dem Code vom eigenen Handy hoch und wählen Grösse, Papier und Anzahl.
-      Ihr plant sie danach ein (oder alle auf einmal).</p>
+    <p class="muted small">Gäste laden ihre Fotos mit dem Code vom eigenen Handy hoch und gestalten sie wie im Shop
+      (Papier, Grösse, Ausschnitt, Rand, Anzahl). Angeboten wird nur, was an Lager ist. Im Eingang ordnet ihr jeden Druck
+      der Rolle oder einem Blattformat zu.</p>
     <label class="check"><input type="checkbox" id="subOpen" ${s.open ? 'checked' : ''}> Einreichen offen</label>
     ${s.code ? `<p>Code <span class="code">${esc(s.code)}</span> · <a href="${esc(link)}" target="_blank">${esc(link)}</a>
       <button type="button" class="link" id="subCopy">Link kopieren</button> · <button type="button" class="link" id="subNewCode">neuer Code</button></p>` : ''}
     <div class="defaults">
-      <div class="field">Gäste-Fotos auf <span class="seg" id="subKind"><button type="button" data-k="roll" class="${s.kind === 'roll' ? 'on' : ''}">Rolle</button><button type="button" data-k="sheet" class="${s.kind === 'sheet' ? 'on' : ''}">Einzelblatt</button></span></div>
+      <div class="field">Vorschlag, wenn beides geht <span class="seg" id="subKind"><button type="button" data-k="roll" class="${s.kind === 'roll' ? 'on' : ''}">Rolle</button><button type="button" data-k="sheet" class="${s.kind === 'sheet' ? 'on' : ''}">Einzelblatt</button></span></div>
       <label class="field" style="flex:1">Grössen (mm, kurz×lang) <input id="subSizes" value="${esc(sizes)}"></label>
     </div>
     <div class="buttons">${V.papers.map((p) => `<label class="check"><input type="checkbox" data-subpaper="${esc(p.id)}" ${papers.has(p.id) ? 'checked' : ''}> ${esc(p.name)}</label>`).join('')}
@@ -244,9 +249,29 @@ function renderSubmit() {
     ${subs.length ? `<table class="data"><thead><tr><th>Von</th><th>Fotos</th><th>Eingereicht</th><th>Notiz</th><th></th></tr></thead><tbody>
       ${subs.map((sub) => `<tr><td><strong>${esc(sub.name)}</strong></td><td>${sub.photos.length}${open(sub) ? ` <span class="tag warn">${open(sub)} offen</span>` : ''}</td>
         <td>${date(sub.at)}</td><td>${esc(sub.note)}</td>
-        <td><button type="button" class="link" data-subplan="${esc(sub.id)}">einplanen</button> · <button type="button" class="link" data-subdel="${esc(sub.id)}">löschen</button></td></tr>`).join('')}
+        <td>${open(sub) ? `<button type="button" class="link" data-subplan="${esc(sub.id)}">wie vorgeschlagen zuordnen</button> · ` : ''}<button type="button" class="link" data-subdel="${esc(sub.id)}">löschen</button></td></tr>`).join('')}
       </tbody></table>
-      <div class="buttons"><button type="button" class="btn primary" id="subPlanAll">Alle offenen einplanen</button></div>` : '<p class="muted small">Noch keine Einreichungen.</p>'}`;
+      ` : '<p class="muted small">Noch keine Einreichungen.</p>'}
+    ${renderInbox()}`;
+}
+
+function renderInbox() {
+  const list = V.inbox || [];
+  if (!list.length) return V.job.submissions.length ? '<p class="muted small">Eingang leer: alle eingereichten Drucke sind zugeordnet.</p>' : '';
+  const what = (r) => `${cm(r.w)} × ${cm(r.h)} cm${r.border_mm ? ` · ${cm(r.border_mm)} cm Rand` : ''}${r.fit === 'fit' ? ' · ganzes Bild' : ''}`;
+  return `<h3>Eingang: ${list.length} Druck(e) zuordnen</h3>
+    <table class="data inbox"><thead><tr><th></th><th>Von</th><th>Druck</th><th>Papier</th><th>Anz.</th><th>Qualität</th><th>Wohin</th><th></th></tr></thead><tbody>
+    ${list.map((x) => `<tr data-inbox="${esc(x.photo)}">
+      <td><img src="${thumb(x.photo)}" alt="" style="width:48px;height:48px;object-fit:cover;border-radius:4px"></td>
+      <td><strong>${esc(x.who)}</strong><br><span class="muted small">${esc(x.name)}</span></td>
+      <td>${what(x.request)}</td><td>${esc(x.paper_name)}</td><td>${x.request.copies}×</td>
+      <td class="${x.dpi < V.warn_dpi ? 'warn' : ''}">${x.dpi} dpi</td>
+      <td>${x.targets.length ? `<select data-target>${x.targets.map((t) => `<option value="${esc(t.id)}" ${t.id === x.default ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>`
+        : '<span class="warn small">nicht an Lager</span>'}</td>
+      <td>${x.targets.length ? '<button type="button" class="link" data-assign>zuordnen</button>' : ''}</td></tr>`).join('')}
+    </tbody></table>
+    <div class="buttons"><button type="button" class="btn primary" id="assignAll">Alle zuordnen</button>
+      <span class="muted small">Papiere ohne Rolle bekommen automatisch das kleinste passende Blatt an Lager.</span></div>`;
 }
 $('submit').onclick = async (ev) => {
   const t = ev.target;
@@ -261,9 +286,20 @@ $('submit').onclick = async (ev) => {
       const papers = [...$('submit').querySelectorAll('[data-subpaper]')].filter((c) => c.checked).map((c) => c.dataset.subpaper);
       setView(await post('/submit', { sizes, papers }));
       toast('Gespeichert');
-    } else if (t.dataset.subplan || t.id === 'subPlanAll') {
-      const d = await post(t.dataset.subplan ? `/submissions/${t.dataset.subplan}/plan` : '/submissions/plan', {});
-      setView(d); warnAll(d.warnings); if (!d.warnings?.length) toast('Eingeplant');
+    } else if (t.dataset.subplan) {
+      const d = await post(`/submissions/${t.dataset.subplan}/plan`, {});
+      setView(d); warnAll(d.warnings); if (!d.warnings?.length) toast('Wie vorgeschlagen zugeordnet');
+      loadList();
+    } else if (t.dataset.assign !== undefined || t.id === 'assignAll') {
+      const rows = t.id === 'assignAll' ? [...$('submit').querySelectorAll('tr[data-inbox]')] : [t.closest('tr')];
+      const choices = {};
+      for (const row of rows) {
+        const sel = row.querySelector('[data-target]');
+        if (sel) choices[row.dataset.inbox] = sel.value;
+      }
+      if (!Object.keys(choices).length) return toast('Nichts an Lager zum Zuordnen');
+      const d = await post('/assign', { choices });
+      setView(d); warnAll(d.warnings); if (!d.warnings?.length) toast('Zugeordnet');
       loadList();
     } else if (t.dataset.subdel) {
       if (confirm('Diese Einreichung mit allen Fotos löschen?')) setView(await req('DELETE', `/api/admin/events/${jobId}/submissions/${t.dataset.subdel}`));

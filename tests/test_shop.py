@@ -128,8 +128,29 @@ class ShopApiTests(unittest.TestCase):
         view = self.app.get(f"/api/orders/{order_no}?token={token}").json
         self.assertEqual((view["status"], {l["state"] for l in view["lines"]}), ("ready", {"ready"}))
         self.assertTrue(view["pickup_info"])
+        self.assertIn(order_no, [o["order_no"] for o in self.app.get("/api/admin/orders").json])
+        self.assertEqual(len(self.app.get("/api/queue").json["items"]), 3)       # printed, not picked up yet
         self.assertEqual(status("picked_up").status_code, 200)
         self.assertEqual(self.app.get(f"/api/orders/{order_no}?token={token}").json["status"], "picked_up")
+
+        # picked up: off «Bestellungen & Druck», into «Abgeschlossen» with the print book
+        self.assertNotIn(order_no, [o["order_no"] for o in self.app.get("/api/admin/orders").json])
+        self.assertEqual(self.app.get("/api/queue").json["items"], [])
+        done = self.app.get("/api/admin/orders/done").json
+        self.assertEqual(([o["order_no"] for o in done["orders"]], done["total"]), ([order_no], 1))
+        self.assertTrue(done["orders"][0]["picked_up_at"])
+        self.assertEqual(self.app.get("/api/admin/orders/done?q=nobody").json["total"], 0)
+        self.assertEqual(self.app.get(f"/api/admin/orders/done?month={done['months'][0]}&q={order_no.lower()}").json["total"], 1)
+        self.assertEqual(self.get_status("/admin/abgeschlossen"), 200)
+        book = self.app.get("/api/admin/print-book").json["months"]
+        self.assertEqual((book[0]["prints"], book[0]["shop"], book[0]["roll"], book[0]["sheet"]), (3, 3, 3, 0))
+        self.assertEqual(sum(x["total"] for x in book[0]["sizes"]), 3)
+        self.assertEqual(book[0]["papers"][0]["paper"], "canon-pro-luster")
+        self.assertGreater(book[0]["roll_used"][0]["mm"], 0)
+        r = self.app.get(f"/api/admin/print-book.csv?month={book[0]['month']}")
+        self.assertIn("Monat;Grösse;Papier;Medium;Drucke", r.get_data(as_text=True))
+        self.assertIn(";Rolle;", r.get_data(as_text=True))
+        r.close()
 
     def test_simulated_run_prints_the_preview(self):
         up = self.upload(size=(6000, 4000))
@@ -348,6 +369,63 @@ class ShopApiTests(unittest.TestCase):
         r = self.app.delete("/api/admin/papers/canon-pro-luster/icc")
         self.assertIsNone(next(p for p in r.json["papers"] if p["id"] == "canon-pro-luster")["icc"])
 
+    def test_sheet_paper_in_the_shop(self):
+        """A paper without roll: orderable in the sizes a stocked sheet holds, printed at the station."""
+        from autoprint import db, manual, stock
+        from autoprint.config import load
+        pid = self.app.post("/api/admin/papers/new", json={"name": "Baryta Blatt", "kind": "sheet"}).json["id"]
+        papers = self.app.get("/api/admin/papers").json["papers"]
+        for p in papers:
+            if p["id"] == pid:
+                p.update(use="shop", prices={k: 9 for k in p["prices"]})
+        r = self.app.post("/api/admin/papers", json={"papers": papers})
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertNotIn(pid, [p["id"] for p in self.app.get("/api/config").json["papers"]])   # no sheets in stock
+        self.app.post("/api/admin/stock", json={"kind": "sheet_counts", "paper": pid,
+                                                "counts": {"a4": {"count": 5}, "8x10": {"count": 3}}})
+        conf = self.app.get("/api/config").json
+        baryta = next(p for p in conf["papers"] if p["id"] == pid)
+        offered = [conf["sizes"][n] for n in baryta["sizes"]]
+        self.assertIn([150.0, 200.0], offered)
+        self.assertNotIn([100.0, 150.0], offered)                       # below the smallest sheet (15×20)
+        self.assertNotIn([300.0, 400.0], offered)                       # no A3+ or bigger in stock
+        up = self.upload()
+        q = self.app.post("/api/quote", json={"lines": [self.line(up, paper=pid, width_mm=400, height_mm=300)]}).json
+        self.assertIn("kein passendes Blatt", q["lines"][0]["error"])
+        q = self.app.post("/api/quote", json={"lines": [self.line(up, paper=pid, width_mm=150, height_mm=100)]}).json
+        self.assertIn("erst ab 15 × 20 cm", q["lines"][0]["error"])
+        r = self.checkout([self.line(up, paper=pid, width_mm=200, height_mm=150, copies=2)])
+        self.assertEqual(r.status_code, 200, r.json)
+        order_no, token = r.json["order_no"], r.json["token"]
+        self.app.post(f"/api/orders/{order_no}/pay", json={"token": token, "success": True})
+        self.app.post("/api/run", json={"force": True})                  # a print run does not print them
+
+        cfg = load(self.dir / "config.toml")
+        conn = db.connect(cfg.paths.db)
+        try:
+            self.assertEqual({r[0] for r in conn.execute("SELECT status FROM items")}, {"station"})
+            view = self.app.get(f"/api/orders/{order_no}?token={token}").json
+            self.assertIn("Einzelblatt", view["lines"][0]["state_text"])
+            waiting = manual.station_view(cfg, conn)["waiting"]
+            self.assertEqual([(e["source"], e["page"]["name"], e["count"]) for e in waiting], [("shop", "20×25 cm (8×10″)", 1), ("shop", "20×25 cm (8×10″)", 1)])
+            self.assertEqual(manual.take_shop_sheets(cfg, conn), 2)          # unchanged: the same sheets stay
+            self.assertEqual([e["id"] for e in manual.station_view(cfg, conn)["waiting"]], [e["id"] for e in waiting])
+            self.assertTrue(manual.shop_thumb(cfg, conn, waiting[0]["prints"][0]["photo"]).is_file())
+            manual.confirm(cfg, conn, waiting[0]["id"])
+            self.assertIn("1 Bogen gedruckt", manual.print_entry(cfg, conn, waiting[0]["id"]))
+            self.assertEqual(sorted(r[0] for r in conn.execute("SELECT status FROM items")), ["printed", "station"])
+            row = conn.execute("SELECT * FROM items WHERE status='printed'").fetchone()
+            batch = conn.execute("SELECT medium FROM batches WHERE batch_id=?", (row["batch_id"],)).fetchone()
+            self.assertEqual(batch["medium"], "sheet:8x10")
+            counts = {x["format"]: x["count"] for x in next(p for p in stock.overview(cfg, conn)["papers"]
+                                                             if p["paper"] == pid)["sheets"]}
+            self.assertEqual(counts, {"a4": 5, "8x10": 2})
+            manual.station_action(cfg, conn, manual.station_view(cfg, conn)["waiting"][0]["id"], "cancel")
+            self.assertEqual(sorted(r[0] for r in conn.execute("SELECT status FROM items")), ["held", "printed"])
+            self.assertEqual(manual.station_view(cfg, conn)["waiting"], [])
+        finally:
+            conn.close()
+
     def test_print_settings(self):
         s = self.app.get("/api/admin/print-settings").json
         self.assertEqual(s["values"]["print_interval_days"], 7)
@@ -390,7 +468,25 @@ class ShopApiTests(unittest.TestCase):
         luster.update(use="shop", prices={**luster["prices"], "a3": ""})
         self.assertIn("A3", self.app.post("/api/admin/papers", json={"papers": papers}).json["error"])
         bad = [{"id": "gibts-nicht", "use": "shop"}]
-        self.assertIn("papers.toml", self.app.post("/api/admin/papers", json={"papers": bad}).json["error"])
+        self.assertIn("Papier hinzufügen", self.app.post("/api/admin/papers", json={"papers": bad}).json["error"])
+
+        # a new paper, added in the admin: only sheets, so only internal
+        r = self.app.post("/api/admin/papers/new", json={"name": "Baryta Blatt", "kind": "sheet"})
+        self.assertEqual(r.status_code, 200, r.json)
+        new = next(p for p in r.json["papers"] if p["id"] == r.json["id"])
+        self.assertEqual((new["id"], new["use"], new["roll"], new["source"]), ("baryta-blatt", "intern", False, "online"))
+        self.assertEqual(self.app.post("/api/admin/papers", json={"papers": [{**new, "use": "shop"}]}).status_code, 400)  # no prices
+        self.assertEqual(self.app.post("/api/admin/papers/new", json={"name": "Breit", "roll_width_mm": 5000}).status_code, 400)
+        self.assertEqual(self.app.post("/api/admin/papers/new", json={"name": "Baryta Blatt", "kind": "sheet"}).json["id"],
+                         "baryta-blatt-2")
+        r = self.app.put("/api/admin/papers/baryta-blatt/details", json={"name": "Baryta Rolle", "roll_width_mm": 432,
+                                                                        "windows_queue": "PRO-2600 Baryta"})
+        self.assertEqual(r.status_code, 200, r.json)
+        new = next(p for p in r.json["papers"] if p["id"] == "baryta-blatt")
+        self.assertEqual((new["name"], new["roll_width_mm"], new["queues"]["windows_queue"]), ("Baryta Rolle", 432, "PRO-2600 Baryta"))
+        self.assertEqual(self.app.put("/api/admin/papers/canon-pro-luster/details", json={"name": "x"}).status_code, 400)
+        self.assertNotIn("baryta-blatt-2", [p["id"] for p in self.app.get("/api/queue").json["papers"]])
+        self.assertEqual(self.app.post("/api/loaded-paper", json={"paper": "baryta-blatt-2"}).status_code, 400)
 
     def photo_file(self, size=(1800, 1200)):
         buf = io.BytesIO()
@@ -451,12 +547,16 @@ class ShopApiTests(unittest.TestCase):
         self.assertIn("hfa-photorag-308", [p["id"] for p in info["papers"]])
         sub = self.app.post(f"/api/einreichen/{code}", json={"name": "Lea"}).json["id"]
         w, h = info["sizes"][0]
+        item = {"paper": "canon-pro-luster", "width_mm": w, "height_mm": h, "copies": 2, "fit": "fill",
+                "crop": {"x": 0, "y": 0.1, "w": 1, "h": 0.8}, "border_mm": 0}
         r = self.app.post(f"/api/einreichen/{code}/{sub}/photos", content_type="multipart/form-data",
-                          data={"file": (self.photo_file(), "lea.jpg"), "w": str(w), "h": str(h), "paper": "canon-pro-luster",
-                                "copies": "2"})
+                          data={"file": (self.photo_file(), "lea.jpg"), "item": json.dumps(item)})
         self.assertEqual(r.status_code, 200, r.json)
-        r = self.app.post(f"/api/admin/events/{job}/submissions/plan", json={})
+        box = self.app.get(f"/api/admin/events/{job}").json["inbox"]
+        self.assertEqual(box[0]["default"], "roll")
+        r = self.app.post(f"/api/admin/events/{job}/assign", json={"choices": {box[0]["photo"]: "roll"}})
         self.assertEqual(r.json["warnings"], [])
+        self.assertEqual(r.json["inbox"], [])
         self.assertEqual(self.app.get("/api/admin/pool").json["pool"][0]["prints"], 2)
         self.app.post(f"/api/admin/events/{job}/submit", json={"open": False})
         self.assertEqual(self.app.get(f"/api/einreichen/{code}").status_code, 400)

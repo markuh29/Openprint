@@ -85,6 +85,11 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 
 .meter i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
 .meter b { position: absolute; inset: 0 auto 0 0; background: rgba(154, 74, 0, .35); }
 .inline { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; }
+.sheet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 16px; margin: 6px 0; }
+.sheet-grid label { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.sheet-grid label.has { color: var(--ink); font-weight: 600; }
+.sheet-grid label.changed input { border-color: var(--accent); background: var(--accent-soft); }
+.sheet-grid input { width: 64px; text-align: right; font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
 input.num { width: 90px; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
 details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff;
@@ -211,7 +216,7 @@ function ago(iso) {
 }
 function paperName(id) {
   const p = (state?.papers || []).find((x) => x.id === id);
-  return p ? p.name : id;
+  return p ? p.name : (state?.paper_names?.[id] || id);
 }
 function toast(msg, bad = false) {
   const t = $("toast");
@@ -289,25 +294,48 @@ function renderStock(s) {
     const r = p.roll;
     const meter = r ? `<div class="meter" title="${m(r.remaining_mm)}"><i style="width:${Math.min(100, r.remaining_mm / 300)}%"></i>`
       + `<b style="width:${Math.min(100, st.reserve_mm / 300)}%"></b></div>` : "";
-    const sheets = p.sheets.length ? p.sheets.map((x) => `${esc(x.name)}: <strong>${x.count}</strong>`).join(" · ") : '<span class="muted">keine Blätter eingetragen</span>';
+    const sheets = p.sheets.filter((x) => x.count > 0).map((x) => `${esc(x.name)} <strong>${x.count}</strong>`).join(" · ") || '<span class="muted">keine</span>';
+    const have = Object.fromEntries(p.sheets.map((x) => [x.format, x.count]));
+    const fmts = [...st.formats, ...p.sheets.filter((x) => !st.formats.some((f) => f.id === x.format)).map((x) => ({ id: x.format, name: x.name }))];
     return `<div class="stock-row" data-paper="${esc(p.paper)}">
       <h3><span class="grow">${esc(p.name)} <span class="muted small">${p.has_roll ? p.roll_width_mm + " mm" : ""}</span></span>
         <span class="tag ${p.state}">${LABEL[p.state] || p.state}</span>
         <span>${r ? m(r.remaining_mm) : "–"}</span></h3>
       ${meter}
       ${r?.checked_mm != null ? `<span class="small" style="color:var(--warn)">Rest geprüft: ${m(r.checked_mm)}, der nächste Druck darf in die Reserve.</span>` : ""}
-      <span class="small">Blätter: ${sheets}</span>
-      <details><summary>Ändern</summary>
-        ${p.has_roll ? `<div class="inline" style="margin-top:6px">Rolle: <input class="num" data-k="m" type="number" min="0" step="0.01" placeholder="Meter"> m
+      ${p.has_roll ? `<details><summary>Rolle ändern</summary>
+        <div class="inline" style="margin-top:6px">Rolle: <input class="num" data-k="m" type="number" min="0" step="0.01" placeholder="Meter"> m
           <label class="inline"><input type="checkbox" data-k="new_roll"> neue Rolle</label>
           <label class="inline" title="Rest von Hand gemessen: erlaubt einen Druck in die Reserve"><input type="checkbox" data-k="checked"> Rest gemessen (geprüft)</label>
-          <button class="btn small primary" data-stock="roll" type="button">Rolle eintragen</button></div>` : ""}
-        <div class="inline" style="margin-top:6px">Blätter: <select data-k="format">${st.formats.map((f) => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join("")}</select>
-          <input class="num" data-k="count" type="number" step="1" placeholder="Anzahl">
-          <label class="inline"><input type="checkbox" data-k="add" checked> dazuzählen</label>
-          <button class="btn small primary" data-stock="sheets" type="button">Blätter eintragen</button></div>
+          <button class="btn small primary" data-stock="roll" type="button">Rolle eintragen</button></div></details>` : ""}
+      <details class="sheet-list" ${sheetsClosed.has(p.paper) ? "" : "open"}><summary>Einzelblätter: ${sheets}</summary>
+        <div class="sheet-grid">${fmts.map((f) => `<label class="${have[f.id] ? "has" : ""}"><span>${esc(f.name)}</span>
+          <input inputmode="numeric" data-fmt="${esc(f.id)}" data-old="${have[f.id] || 0}" value="${have[f.id] || ""}" placeholder="0" aria-label="${esc(f.name)}, Anzahl Blätter"></label>`).join("")}</div>
+        <div class="inline"><button class="btn small primary" data-stock="sheet_counts" type="button">Blätter speichern</button>
+          <span class="muted small">Zahl = gezählter Bestand · +10 / −3 = dazu / weg</span></div>
       </details></div>`;
   }).join("");
+  for (const d of $("stock").querySelectorAll(".sheet-list")) {
+    d.ontoggle = () => { const id = d.closest("[data-paper]").dataset.paper; if (d.open) sheetsClosed.delete(id); else sheetsClosed.add(id); };
+  }
+}
+const sheetsClosed = new Set();
+$("stock").addEventListener("input", (ev) => {
+  if (ev.target.matches("[data-fmt]")) ev.target.closest("label").classList.toggle("changed", ev.target.value.trim() !== (ev.target.dataset.old === "0" ? "" : ev.target.dataset.old));
+});
+$("stock").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && ev.target.matches("[data-fmt]")) ev.target.closest(".sheet-list").querySelector("[data-stock]").click();
+});
+function sheetChanges(row) {   // {format: {count, add}} of the changed entries; null if one is not a number
+  const out = {};
+  for (const input of row.querySelectorAll("[data-fmt]")) {
+    const text = input.value.trim().replace("−", "-"), old = Number(input.dataset.old);
+    if (text === "" ? old === 0 : text === String(old)) continue;
+    const m = /^([+-]?)(\d+)$/.exec(text || "0");
+    if (!m) { input.focus(); return null; }
+    out[input.dataset.fmt] = m[1] ? { count: Number(m[1] + m[2]), add: true } : { count: Number(m[2]), add: false };
+  }
+  return out;
 }
 
 function renderCounts(s) {
@@ -315,7 +343,7 @@ function renderCounts(s) {
   $("counts").innerHTML = ids.length ? ids.map((id) => {
     const c = s.counts[id] || {};
     return `<tr><td>${esc(paperName(id))}${id === s.loaded_paper ? ' <span class="tag">eingelegt</span>' : ""}</td>`
-      + ["queued", "batched", "held", "printed"].map((k) => `<td class="num">${c[k] || 0}</td>`).join("") + "</tr>";
+      + [(c.queued || 0) + (c.station || 0), c.batched, c.held, c.printed].map((v) => `<td class="num">${v || 0}</td>`).join("") + "</tr>";
   }).join("") : '<tr><td colspan="5" class="muted">Noch keine Drucke.</td></tr>';
 }
 
@@ -454,9 +482,14 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.stock) {
     const row = t.closest("[data-paper]"), v = (k) => row.querySelector(`[data-k="${k}"]`);
     const body = { kind: t.dataset.stock, paper: row.dataset.paper };
-    if (body.kind === "roll") Object.assign(body, { m: v("m").value, new_roll: v("new_roll").checked, checked: v("checked").checked });
-    else Object.assign(body, { format: v("format").value, count: v("count").value, add: v("add").checked });
-    if ((body.kind === "roll" && body.m === "") || (body.kind === "sheets" && body.count === "")) return toast("Bitte eine Zahl eingeben.", true);
+    if (body.kind === "roll") {
+      Object.assign(body, { m: v("m").value, new_roll: v("new_roll").checked, checked: v("checked").checked });
+      if (body.m === "") return toast("Bitte eine Zahl eingeben.", true);
+    } else if (body.kind === "sheet_counts") {
+      body.counts = sheetChanges(row);
+      if (body.counts === null) return toast("Bitte ganze Zahlen eingeben, z. B. 25, +10 oder −3.", true);
+      if (!Object.keys(body.counts).length) return toast("Nichts geändert.", true);
+    }
     document.activeElement?.blur();
     act("/api/stock", body, body.checked ? `Rest von ${body.m} m wirklich gemessen? Der nächste Druck darf dann in die Reserve.` : null);
   }

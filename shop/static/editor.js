@@ -32,9 +32,22 @@ class Editor {
   fill() {
     const C = this.C;
     $('paperSel').innerHTML = C.papers.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
-    $('sizeSel').innerHTML = C.sizes.map((s, i) => `<option value="${i}">${cm(s[0])} × ${cm(s[1])} cm</option>`).join('')
-      + '<option value="custom">Eigene Grösse …</option>';
+    this.fillSizes();
     $('borderSel').innerHTML = C.borders_mm.map((b) => `<option value="${b}">${b ? cm(b) + ' cm' : 'Ohne (randlos)'}</option>`).join('');
+  }
+
+  // Sizes of the chosen paper: all, or only those the paper lists (paper.sizes = indexes into
+  // C.sizes, e.g. what is in stock at an event). C.custom === false: no own size.
+  fillSizes() {
+    const paper = this.C.papers.find((p) => p.id === this.s.paper) || this.C.papers[0];
+    const allowed = paper.sizes || this.C.sizes.map((_, i) => i);
+    if (this.s.sizeIdx === -1 ? this.C.custom === false : !allowed.includes(this.s.sizeIdx)) {
+      this.s.sizeIdx = allowed[0];
+      this.s.custom = null;
+    }
+    $('sizeSel').innerHTML = allowed.map((i) => `<option value="${i}">${cm(this.C.sizes[i][0])} × ${cm(this.C.sizes[i][1])} cm</option>`).join('')
+      + (this.C.custom === false ? '' : '<option value="custom">Eigene Grösse …</option>');
+    this.sizesFor = paper.id;
   }
 
   bind() {
@@ -127,6 +140,7 @@ class Editor {
 
   update() {
     const s = this.s;
+    if (this.sizesFor !== s.paper) this.fillSizes();
     $('paperSel').value = s.paper;
     $('sizeSel').value = s.sizeIdx === -1 ? 'custom' : String(s.sizeIdx);
     $('customRow').hidden = s.sizeIdx !== -1;

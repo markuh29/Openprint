@@ -141,8 +141,14 @@ function sheetSvg(e) {
   const L = e.layout;
   const parts = L.items.map((it, n) => {
     const w = it.rot ? it.h : it.w, h = it.rot ? it.w : it.h;
-    const img = `<image href="${thumb(it.job, it.photo)}" width="${it.w}" height="${it.h}" preserveAspectRatio="${it.fit === "fit" ? "xMidYMid meet" : "xMidYMid slice"}"/>`;
-    const placed = it.rot ? `<g transform="translate(${it.x + w} ${it.y}) rotate(90)">${img}</g>` : `<g transform="translate(${it.x} ${it.y})">${img}</g>`;
+    const b = it.border_mm || 0, c = it.crop;
+    // the picture inside its white border; a crop from the shop editor shows exactly that part
+    const img = c && it.fit !== "fit"
+      ? `<svg x="${b}" y="${b}" width="${it.w - 2 * b}" height="${it.h - 2 * b}" viewBox="${c.x} ${c.y} ${c.w} ${c.h}" preserveAspectRatio="none">`
+        + `<image href="${thumb(it.job, it.photo)}" width="1" height="1" preserveAspectRatio="none"/></svg>`
+      : `<rect width="${it.w}" height="${it.h}" fill="#fff"/><image href="${thumb(it.job, it.photo)}" x="${b}" y="${b}" width="${it.w - 2 * b}" height="${it.h - 2 * b}" preserveAspectRatio="${it.fit === "fit" ? "xMidYMid meet" : "xMidYMid slice"}"/>`;
+    // turned like in the PDF: 90° counter-clockwise
+    const placed = it.rot ? `<g transform="translate(${it.x} ${it.y + h}) rotate(-90)">${img}</g>` : `<g transform="translate(${it.x} ${it.y})">${img}</g>`;
     return `<clipPath id="c${n}"><rect x="${it.x}" y="${it.y}" width="${w}" height="${h}"/></clipPath>`
       + `<g clip-path="url(#c${n})">${placed}</g><rect x="${it.x}" y="${it.y}" width="${w}" height="${h}" fill="none" stroke="#c00" stroke-width="0.4"/>`;
   }).join("");
@@ -178,7 +184,8 @@ function renderNext(e, first) {
   if (e.stock) problems.push(`<div class="alert bad">${esc(e.stock)}${stockForm(e)}</div>`);
   const len = e.kind === "roll" && e.length_mm ? ` · braucht etwa <strong>${(e.length_mm / 1000).toFixed(2)} m</strong> Rolle` : "";
   return `<h2>${first ? "Als Nächstes" : "Auftrag"}: ${esc(e.job_name)}${e.kind === "sheet" ? ` · Bogen ${e.sheet_no}` : ""}</h2>
-    <div class="meta"><span>freigegeben ${when(e.requested_at)}${e.by ? " von " + esc(e.by) : ""}</span>
+    <div class="meta"><span>${e.source === "shop" ? `Shop-Bestellung auf Einzelblatt${e.due ? ` · <strong>Abholung ${new Date(e.due + "T00:00").toLocaleDateString("de-CH", { weekday: "short", day: "numeric", month: "numeric" })}</strong>` : ""}`
+        : `freigegeben ${when(e.requested_at)}${e.by ? " von " + esc(e.by) : ""}`}</span>
       <span><strong>${e.count}</strong> Druck${e.count === 1 ? "" : "e"}${len}</span></div>
     <div class="load ${L.change ? "" : "same"}">${badge(e)}<p>${esc(L.text)}</p></div>
     ${problems.join("")}
@@ -186,7 +193,7 @@ function renderNext(e, first) {
     <div class="buttons" style="margin-top:18px">
       <button class="btn primary big" data-act="confirm" data-id="${esc(e.id)}" type="button" ${e.missing.length || e.stock || busy ? "disabled" : ""}>${esc(L.confirm)}</button>
       <button class="btn" data-act="later" data-id="${esc(e.id)}" type="button">Später</button>
-      <button class="btn danger" data-act="cancel" data-id="${esc(e.id)}" type="button">Nicht drucken</button>
+      <button class="btn danger" data-act="cancel" data-id="${esc(e.id)}" data-source="${esc(e.source || "")}" type="button">Nicht drucken</button>
     </div>
     ${busy ? '<p class="small muted">Es läuft gerade ein anderer Druck: warten, bis er fertig ist.</p>' : ""}`;
 }
@@ -218,13 +225,13 @@ function render(d) {
       <div class="grow"><strong>${esc(e.job_name)}${e.kind === "sheet" ? ` · Bogen ${e.sheet_no}` : ""}</strong><br>
       <span class="small muted">${e.count} Drucke · ${esc(e.load.text)}</span>${e.stock ? `<br><span class="small" style="color:var(--bad)">${esc(e.stock)}</span>` : ""}</div>
       <button class="btn small" data-act="first" data-id="${esc(e.id)}" type="button">Als Nächstes</button>
-      <button class="btn small danger" data-act="cancel" data-id="${esc(e.id)}" type="button">Nicht drucken</button></div>`).join("");
+      <button class="btn small danger" data-act="cancel" data-id="${esc(e.id)}" data-source="${esc(e.source || "")}" type="button">Nicht drucken</button></div>`).join("");
 
   $("donePanel").hidden = !d.done.length;
   $("done").innerHTML = d.done.map((e) => `<div class="queue-item"><span class="tag ${esc(e.status)}">${STATUS[e.status] || esc(e.status)}</span>
       <div class="grow"><strong>${esc(e.job_name)}${e.kind === "sheet" ? ` · Bogen ${e.sheet_no}` : ""}</strong> <span class="small muted">${esc(e.page.label)} · ${e.count} Drucke · ${when(e.done_at)}</span>
       ${e.message ? `<br><span class="small ${e.status === "gedruckt" ? "muted" : ""}" style="${e.status === "gedruckt" ? "" : "color:var(--bad)"}">${esc(e.message)}</span>` : ""}</div>
-      ${e.status === "fehler" || e.status === "unklar" ? `<button class="btn small" data-act="retry" data-id="${esc(e.id)}" type="button">Nochmals (Rest)</button>` : ""}
+      ${(e.status === "fehler" && e.source !== "shop") || e.status === "unklar" ? `<button class="btn small" data-act="retry" data-id="${esc(e.id)}" type="button">Nochmals (Rest)</button>` : ""}
       ${e.status === "unklar" ? `<button class="btn small primary" data-act="done" data-id="${esc(e.id)}" type="button">Ist gedruckt</button>` : ""}</div>`).join("");
   if (busy) setTimeout(load, 1500);
 }
@@ -243,7 +250,10 @@ document.addEventListener("click", async (ev) => {
   const b = ev.target.closest("button");
   if (!b) return;
   if (b.dataset.act) {
-    if (QUESTIONS[b.dataset.act] && !confirm(QUESTIONS[b.dataset.act])) return;
+    const question = b.dataset.act === "cancel" && b.dataset.source === "shop"
+      ? "Diesen Bogen nicht drucken? Die Shop-Drucke werden zurückgestellt und lassen sich in der Übersicht wieder freigeben."
+      : QUESTIONS[b.dataset.act];
+    if (question && !confirm(question)) return;
     b.disabled = true;
     try { toast((await api(`/api/station/${encodeURIComponent(b.dataset.id)}/${b.dataset.act}`, {})).message || "Erledigt"); }
     catch (e) { toast(e.message, true); }

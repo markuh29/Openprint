@@ -88,12 +88,20 @@ def _validate(cfg: Config, conn: sqlite3.Connection, order: dict, inbox: Path) -
     if w <= 0 or h <= 0 or not 1 <= copies <= 100:
         raise Reject("Ungültige Grösse oder Anzahl")
 
-    usable = _usable_width(cfg, order["paper"])
-    smaller = min(w, h) if cfg.layout.allow_rotation else w
-    if smaller > usable:
-        raise Reject(f"{w:g}x{h:g} mm passt nicht auf die Rolle (nutzbar {usable:g} mm)")
-    if max(w, h) > cfg.layout.max_length_mm - cfg.layout.lead_margin_mm - cfg.layout.trail_margin_mm:
-        raise Reject("Länger als die maximale Batch-Länge")
+    if not cfg.paper(order["paper"]).roll:            # sheets only: printed at the station
+        from . import manual
+        if not manual.sheet_size_ok(cfg, w, h):
+            raise Reject(f"{w:g}x{h:g} mm ist kleiner als das kleinste Einzelblatt "
+                         f"({manual.sheet_min_text(cfg)}): auf {order['paper']} nicht bestellbar")
+        if manual.sheet_for(cfg, order["paper"], w, h) is None:
+            raise Reject(f"{w:g}x{h:g} mm passt auf kein Einzelblatt des Druckers")
+    else:
+        usable = _usable_width(cfg, order["paper"])
+        smaller = min(w, h) if cfg.layout.allow_rotation else w
+        if smaller > usable:
+            raise Reject(f"{w:g}x{h:g} mm passt nicht auf die Rolle (nutzbar {usable:g} mm)")
+        if max(w, h) > cfg.layout.max_length_mm - cfg.layout.lead_margin_mm - cfg.layout.trail_margin_mm:
+            raise Reject("Länger als die maximale Batch-Länge")
 
     try:
         with Image.open(image_path) as im:
