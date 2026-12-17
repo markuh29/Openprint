@@ -441,7 +441,7 @@ def api_admin_reprint():
     crop and pickup date). now = print it right away instead of in the next print run."""
     c = cfg()
     body = request.get_json(silent=True) or {}
-    ids = [str(i) for i in body.get("item_ids") or []]
+    ids = list(dict.fromkeys(str(i) for i in body.get("item_ids") or []))
     conn = db.connect(c.paths.db)
     try:
         for iid in ids:            # check here too, so the admin gets the reason at once
@@ -450,6 +450,10 @@ def api_admin_reprint():
                 return error(f"{iid}: nur gedruckte Drucke lassen sich nachdrucken")
             if not Path(row["image_path"]).is_file():
                 return error(f"{iid}: Original schon gelöscht (Aufräumen), Nachdruck nur mit neuem Upload")
+            done = runner.reprinted_as(conn, iid)
+            if done:
+                return error(f"{iid}: schon einmal nachgedruckt ({done}). Misslingt auch der Nachdruck, "
+                             f"im Batch des Nachdrucks {done} wählen.")
         try:
             runner.request_reprint(c, ids, body.get("reason", ""), bool(body.get("now")))
         except runner.ReprintError as exc:
@@ -498,10 +502,8 @@ def api_admin_batches():
             prints = []
             for it in conn.execute("SELECT item_id, label, width_mm, height_mm, status, reprint_of FROM items"
                                    " WHERE batch_id=? ORDER BY item_id", (r["batch_id"],)):
-                base = it["reprint_of"] or it["item_id"]
                 again = [x["item_id"] for x in conn.execute(
-                    "SELECT item_id FROM items WHERE reprint_of=? AND item_id<>? AND ingested_at >= ? ORDER BY item_id",
-                    (base, it["item_id"], r["created_at"]))]
+                    "SELECT item_id FROM items WHERE reprint_from=? ORDER BY item_id", (it["item_id"],))]
                 prints.append({"id": it["item_id"], "label": it["label"], "w": it["width_mm"], "h": it["height_mm"],
                                "status": it["status"], "reprint": bool(it["reprint_of"]), "reprinted": again,
                                "requested": it["item_id"] in requested})

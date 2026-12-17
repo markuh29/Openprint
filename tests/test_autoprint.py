@@ -521,6 +521,15 @@ class RunnerTests(PipelineTestBase):
 
         with self.assertRaises(runner.ReprintError):              # the reprint is not printed yet
             runner.create_reprint(self.conn, new["item_id"])
+        with self.assertRaisesRegex(runner.ReprintError, "schon einmal nachgedruckt"):   # only once per print
+            runner.create_reprint(self.conn, a)
+        self.assertEqual(runner.reprinted_as(self.conn, a), f"{a}-n1")
+        runner.request_reprint(self.cfg, [b, b])                 # asked twice in one go: once
+        self.assertEqual(runner.pending_reprints(self.cfg)[0]["item_ids"], [b])
+        with self.assertRaisesRegex(runner.ReprintError, "schon angefordert"):
+            runner.request_reprint(self.cfg, [b])
+        for req in runner.pending_reprints(self.cfg):
+            (self.cfg.paths.control / req["file"]).unlink()
         runner.request_reprint(self.cfg, [b], now=True)          # urgent: the order is printed at once
         self.assertEqual(runner.take_reprint_requests(self.cfg, self.conn), ["O1"])
         self.assertIn("Batch ", runner.run_once(self.cfg, self.conn))
@@ -531,7 +540,12 @@ class RunnerTests(PipelineTestBase):
         self.conn.execute("BEGIN")                               # a reprint of a reprint counts on
         third = runner.create_reprint(self.conn, f"{a}-n1")
         self.conn.execute("COMMIT")
-        self.assertEqual(third, f"{a}-n2")
+        self.assertEqual(third, f"{a}-n2")                       # (the failed reprint, once)
+        self.assertEqual(self.conn.execute("SELECT reprint_from FROM items WHERE item_id=?", (third,)).fetchone()[0],
+                         f"{a}-n1")
+        self.conn.execute("UPDATE items SET reprint_from=NULL, note='Nachdruck von X9: Streifen' WHERE item_id=?", (third,))
+        db.connect(self.cfg.paths.db).close()                    # older reprints: source from the note
+        self.assertEqual(runner.reprinted_as(self.conn, "X9"), third)
         Path(orig["image_path"]).unlink()                        # cleaned up: no reprint any more
         with self.assertRaises(runner.ReprintError):
             runner.create_reprint(self.conn, a)
@@ -628,6 +642,18 @@ class RunnerTests(PipelineTestBase):
             with self.assertRaises(runner.Locked):
                 with runner.lock(self.cfg):
                     pass
+
+    def test_lock_of_ended_process_is_removed(self):
+        import subprocess
+        gone = subprocess.Popen([sys.executable, "-c", "pass"]); gone.wait()   # a pid that has ended
+        self.cfg.paths.lockfile.parent.mkdir(parents=True, exist_ok=True)
+        self.cfg.paths.lockfile.write_text(str(gone.pid))
+        with runner.lock(self.cfg):                            # killed run: the lock is taken over
+            self.assertEqual(self.cfg.paths.lockfile.read_text(), str(os.getpid()))
+        self.cfg.paths.lockfile.write_text(str(os.getpid()))  # a living process keeps it
+        with self.assertRaises(runner.Locked):
+            with runner.lock(self.cfg):
+                pass
 
     def test_adobe_rgb_image_is_converted(self):
         adobe = Path("/System/Library/ColorSync/Profiles/AdobeRGB1998.icc")

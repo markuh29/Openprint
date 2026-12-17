@@ -296,7 +296,8 @@ textarea { resize: vertical; }
 .pick-sheet.plan { background: #fff; border: 1px solid var(--line); }
 .pick-sheet.plan .pick { border-color: #bbb; background: #f4f2ec; }
 .pick-text { display: block; padding: 3px; font: 10px/1.25 system-ui, sans-serif; color: #444; text-align: left; overflow: hidden; }
-.pick-sheet .pick.done { border: 2px dashed #b06a00; }
+.pick-sheet .pick.done { border: 2px dashed #b06a00; background: rgba(255, 255, 255, .35); cursor: not-allowed; }
+.pick-sheet .pick.done:hover { border-color: #b06a00; background: rgba(255, 255, 255, .5); }
 .pick-sheet .pick.done:not(.on)::before { content: "nachgedruckt"; position: absolute; right: 2px; top: 2px; background: #b06a00; color: #fff;
   font: 600 9px/1.4 system-ui, sans-serif; padding: 0 4px; border-radius: 3px; }
 .pick-sheet .pick.on, .pick-sheet.plan .pick.on { border: 3px solid #1e5ac8; background: rgba(30, 90, 200, .45); }

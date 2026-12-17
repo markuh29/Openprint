@@ -187,6 +187,9 @@ class ShopApiTests(unittest.TestCase):
         self.assertEqual([l["state"] for l in view["lines"]], ["printing", "printed"])   # not done yet
         prints = {p["id"]: p for p in self.app.get("/api/admin/batches").json[0]["prints"]}
         self.assertEqual(prints[bad]["reprinted"], [f"{bad}-n1"])
+        again = self.app.post("/api/admin/reprint", json={"item_ids": [bad]})      # only once per print
+        self.assertEqual(again.status_code, 400)
+        self.assertIn("schon einmal nachgedruckt", again.json["error"])
 
         r = self.app.post("/api/admin/reprint", json={"item_ids": [f"{order_no}-2"], "now": True})
         self.assertIn("Batch ", r.json["message"], r.json)                 # printed at once, with the first one

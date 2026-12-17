@@ -56,7 +56,8 @@ MIGRATIONS = [
     ("items", "crop", "ALTER TABLE items ADD COLUMN crop TEXT"),  # JSON {x,y,w,h}, fractions of the image
     ("items", "due", "ALTER TABLE items ADD COLUMN due TEXT"),    # YYYY-MM-DD: must be printed before this day
     ("items", "label", "ALTER TABLE items ADD COLUMN label TEXT"),  # printed next to the crop marks (customer)
-    ("items", "reprint_of", "ALTER TABLE items ADD COLUMN reprint_of TEXT"),  # reprint: item_id of the misprint
+    ("items", "reprint_of", "ALTER TABLE items ADD COLUMN reprint_of TEXT"),  # reprint: item_id of the first print
+    ("items", "reprint_from", "ALTER TABLE items ADD COLUMN reprint_from TEXT"),  # reprint: the misprint it replaces
     ("batches", "layout", "ALTER TABLE batches ADD COLUMN layout TEXT"),  # JSON: where each print sits (mm)
 ]
 
@@ -80,6 +81,10 @@ def connect(path: Path) -> sqlite3.Connection:
     for table, column, sql in MIGRATIONS:
         if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(sql)
+    # reprints made before reprint_from existed: the source is in their note «Nachdruck von <id>[: reason]»
+    conn.execute("""UPDATE items SET reprint_from = CASE WHEN instr(substr(note, 15), ':') > 0
+                        THEN substr(note, 15, instr(substr(note, 15), ':') - 1) ELSE substr(note, 15) END
+                    WHERE reprint_of IS NOT NULL AND reprint_from IS NULL AND note LIKE 'Nachdruck von %'""")
     return conn
 
 

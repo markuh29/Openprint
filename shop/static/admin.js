@@ -119,16 +119,22 @@ const runDay = (iso) => new Date(iso).toLocaleDateString('de-CH', { weekday: 'sh
 const metres = (mm) => `${(mm / 1000).toLocaleString('de-CH', { maximumFractionDigits: 2 })} m`;
 
 // Clickable print fields over a sheet picture (positions in % of the page).
+// Every print is reprinted at most once (a failed reprint can be reprinted from its own batch).
+function reprintBlock(p) {
+  if (p.reprinted.length) return `schon nachgedruckt (${p.reprinted.join(', ')}); misslingt auch der, im Batch des Nachdrucks wählen`;
+  if (p.requested) return 'Nachdruck schon angefordert';
+  return '';
+}
+
 function pickFields(layout, prints, attr = 'data-id', text = false) {
   if (!layout) return '';
   const info = Object.fromEntries(prints.map((p) => [p.id, p]));
   return layout.items.filter((it) => info[it.id]).map((it) => {
     const p = info[it.id];
-    const done = p.reprinted.length || p.requested;
-    const tip = `${p.id} ${p.label || ''} · ${p.w / 10}×${p.h / 10} cm`
-      + (p.reprinted.length ? ` · schon nachgedruckt (${p.reprinted.join(', ')})` : p.requested ? ' · Nachdruck angefordert' : '')
-      + ' · anklicken für Nachdruck';
+    const done = reprintBlock(p);
+    const tip = `${p.id} ${p.label || ''} · ${p.w / 10}×${p.h / 10} cm · ${done || 'anklicken für Nachdruck'}`;
     return `<button type="button" class="pick${done ? ' done' : ''}" ${attr}="${esc(it.id)}" title="${esc(tip)}"
+      ${done ? 'aria-disabled="true"' : ''}
       style="left:${it.x / layout.page_w * 100}%;top:${it.y / layout.page_h * 100}%;width:${it.w / layout.page_w * 100}%;height:${it.h / layout.page_h * 100}%">${
       text ? `<span class="pick-text">${esc(p.id)}<br>${esc(p.label || '')}</span>` : ''}</button>`;
   }).join('');
@@ -180,14 +186,19 @@ async function loadBatches() {
     btn.onclick = () => openReprint(madeBatches.find((b) => b.batch_id === btn.dataset.reprint));
   });
   $('madeBatches').querySelectorAll('.pick[data-print]').forEach((el) => {   // a click in the sheet: reprint this one
-    el.onclick = () => openReprint(madeBatches.find((b) => b.batch_id === el.dataset.batch), [el.dataset.print]);
+    el.onclick = () => {
+      const b = madeBatches.find((x) => x.batch_id === el.dataset.batch);
+      const block = reprintBlock(b.prints.find((p) => p.id === el.dataset.print));
+      if (block) toast(`${el.dataset.print}: ${block}`);
+      else openReprint(b, [el.dataset.print]);
+    };
   });
 }
 
 // ---------- reprint after a misprint: pick the prints in the batch picture ----------
 function openReprint(b, preselect = []) {
   const dlg = $('reprintDialog');
-  const chosen = new Set(preselect);
+  const chosen = new Set(preselect.filter((id) => !reprintBlock(b.prints.find((p) => p.id === id) || { reprinted: [] })));
   const lay = b.layout;
   const info = Object.fromEntries(b.prints.map((p) => [p.id, p]));
   $('reprintTitle').textContent = `Nachdruck aus dem Batch vom ${date(b.created_at)}`;
@@ -198,13 +209,23 @@ function openReprint(b, preselect = []) {
   const sync = () => {
     $('reprintSheet').querySelectorAll('.pick').forEach((el) => el.classList.toggle('on', chosen.has(el.dataset.id)));
     $('reprintChosen').innerHTML = chosen.size
-      ? [...chosen].map((id) => { const p = info[id]; return `<li><strong>${esc(id)}</strong> ${esc(p.label || '')} · ${p.w / 10}×${p.h / 10} cm`
-          + (p.reprinted.length ? '<br><span class="warn">schon einmal nachgedruckt</span>' : '') + '</li>'; }).join('')
+      ? [...chosen].map((id) => { const p = info[id]; return `<li><strong>${esc(id)}</strong> ${esc(p.label || '')} · ${p.w / 10}×${p.h / 10} cm</li>`; }).join('')
       : '<li class="muted">Noch nichts gewählt: fehlgedruckte Bilder im Bogen anklicken.</li>';
     $('reprintGo').disabled = !chosen.size;
     $('reprintGo').textContent = chosen.size ? `${chosen.size} ${chosen.size === 1 ? 'Druck' : 'Drucke'} nachdrucken` : 'Drucke auswählen';
   };
-  const toggle = (id) => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); sync(); };
+  const toggle = (id) => {
+    const block = reprintBlock(info[id]);
+    if (block) {                                     // already reprinted: cannot be chosen again
+      $('reprintMsg').className = 'small warn';
+      $('reprintMsg').textContent = `${id}: ${block}`;
+      $('reprintMsg').hidden = false;
+      return;
+    }
+    $('reprintMsg').hidden = true;
+    chosen.has(id) ? chosen.delete(id) : chosen.add(id);
+    sync();
+  };
   $('reprintSheet').querySelectorAll('.pick').forEach((el) => { el.onclick = () => toggle(el.dataset.id); });
   $('reprintReason').value = '';
   $('reprintNow').checked = false;

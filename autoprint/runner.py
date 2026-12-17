@@ -26,6 +26,42 @@ class Locked(RuntimeError):
     pass
 
 
+def _pid_alive(pid: int) -> bool:
+    """Is this process still running? (The lock file is local, so the pid is one of this machine.)"""
+    if pid <= 0:
+        return False
+    if os.name == "nt":            # os.kill would end the process on Windows: ask instead
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel.CloseHandle(handle)
+        return code.value == 259                                # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lock_is_stale(path: Path) -> bool:
+    """Left behind by a run that ended without cleaning up (crash, power cut, killed process)."""
+    try:
+        if time.time() - path.stat().st_mtime >= STALE_LOCK_SECONDS:
+            return True
+        pid = int(path.read_text(encoding="ascii").strip() or 0)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False               # just being written: treat as busy
+    return not _pid_alive(pid)
+
+
 @contextmanager
 def lock(cfg: Config):
     path = cfg.paths.lockfile
@@ -33,7 +69,7 @@ def lock(cfg: Config):
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        if time.time() - path.stat().st_mtime < STALE_LOCK_SECONDS:
+        if not _lock_is_stale(path):
             raise Locked(f"Ein anderer Lauf ist aktiv ({path})") from None
         log.warning("Alte Sperrdatei entfernt: %s", path)
         path.unlink(missing_ok=True)
@@ -245,11 +281,22 @@ class ReprintError(ValueError):
     pass
 
 
+def reprinted_as(conn: sqlite3.Connection, item_id: str) -> str | None:
+    """The reprint already made for this print, if any: every print is reprinted at most once
+    (if the reprint fails too, that reprint can be reprinted once in turn)."""
+    row = conn.execute("SELECT item_id FROM items WHERE reprint_from=? ORDER BY item_id LIMIT 1", (item_id,)).fetchone()
+    return row["item_id"] if row else None
+
+
 def request_reprint(cfg: Config, item_ids: list[str], reason: str = "", now: bool = False,
                     by: str = "admin") -> dict:
-    ids = [str(i) for i in item_ids if str(i).strip()]
+    ids = list(dict.fromkeys(str(i) for i in item_ids if str(i).strip()))   # each one once
     if not ids:
         raise ReprintError("Keine Drucke ausgewählt")
+    asked = {i for req in pending_reprints(cfg) for i in req.get("item_ids", [])}
+    twice = [i for i in ids if i in asked]
+    if twice:
+        raise ReprintError(f"Nachdruck schon angefordert: {', '.join(twice)}")
     cfg.paths.control.mkdir(parents=True, exist_ok=True)
     data = {"item_ids": ids, "reason": str(reason).strip()[:200], "now": bool(now),
             "requested_at": db.now_iso(), "by": str(by)[:80]}
@@ -280,6 +327,9 @@ def create_reprint(conn: sqlite3.Connection, item_id: str, reason: str = "") -> 
         raise ReprintError(f"{item_id}: ist noch nicht gedruckt")
     if not Path(row["image_path"]).is_file():
         raise ReprintError(f"{item_id}: Original schon gelöscht (Aufräumen), Nachdruck nur mit neuem Upload")
+    done = reprinted_as(conn, item_id)
+    if done:
+        raise ReprintError(f"{item_id}: schon einmal nachgedruckt ({done})")
     base = row["reprint_of"] or item_id
     n = conn.execute("SELECT COUNT(*) FROM items WHERE reprint_of=?", (base,)).fetchone()[0] + 1
     new_id = f"{base}-n{n}"
@@ -288,6 +338,7 @@ def create_reprint(conn: sqlite3.Connection, item_id: str, reason: str = "") -> 
         new_id = f"{base}-n{n}"
     values = dict(row)
     values.update(item_id=new_id, status="queued", batch_id=None, ingested_at=db.now_iso(), reprint_of=base,
+                  reprint_from=item_id,
                   note=f"Nachdruck von {item_id}" + (f": {reason}" if reason else ""))
     cols = list(values)
     conn.execute(f"INSERT INTO items({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [values[c] for c in cols])
