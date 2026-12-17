@@ -8,6 +8,14 @@ sobald sich ein Batch lohnt oder eine Bestellung zu lange wartet.
 Stand: **Version 0.1, Kern fertig und getestet, ohne echten Drucker.** Der Teil, der das PDF
 an den Drucker schickt, muss am Gerät noch geprüft werden (siehe Checkliste unten).
 
+## Aufbau: Kern und Druckermodelle
+
+Der Kern (`autoprint/`, `shop/`) ist druckerunabhängig. Alles Drucker-Spezifische liegt in
+`printers/<modell>/`: Rollenbreiten, Ränder, Sendearten, Farbraum der Profile (`printer.toml`),
+die Papiere (`papers.toml`) und ICC-Profile (`profiles/`). `config.toml` wählt das Modell mit
+`printer_model`. Zurzeit gibt es das Referenzmodell `canon-pro-2600`; wie ein weiterer Drucker
+dazukommt, steht in [printers/README.md](printers/README.md).
+
 ## Ablauf
 
 ```
@@ -121,9 +129,10 @@ tools/shop.sh        # Shop: http://127.0.0.1:8600   Admin: http://127.0.0.1:860
   werden: Die Bestellung kommt mit «Termin folgt» herein und ist im Admin markiert.
 - **Papiere im Shop:** pro Papier anbieten ja/nein, Name, Beschreibung und Preis pro Format.
   Gespeichert in `shop/papers.json` im lokalen Ordner; ohne Eintrag gelten die Werte aus
-  `config.toml`. Ein neues Papier kommt zuerst in `papers.toml` (ICC-Profil, Druckerwarteschlange).
+  `config.toml`. Ein neues Papier kommt zuerst in `printers/<modell>/papers.toml` (ICC-Profil, Druckerwarteschlange).
 - Druckerei: eingelegtes Papier, «PDF-Layout bauen» (zeigt, was der nächste Drucklauf drucken würde),
-  «Zeitplaner-Lauf» (Test: macht sofort einen Drucklauf), **«Jetzt drucken»** (druckt den nächsten Batch auch bei schlechter Ausnutzung) und pro
+  «Drucklauf simulieren» (nur Testmodus: stellt die Uhr auf den nächsten geplanten Drucklauf und druckt
+  genau den Bogen aus der Vorschau; jeder weitere Klick simuliert den Lauf danach), **«Jetzt drucken»** (druckt den nächsten Batch auch bei schlechter Ausnutzung) und pro
   Bestellung **«sofort drucken»** (ihre Drucke kommen zuerst auf den Bogen; liegt das falsche Papier,
   steht «Papier wechseln» da, und sie wird gedruckt, sobald das Papier eingelegt ist).
   Beides legt eine Datei in `steuerung/` auf Drive; der Drucker-PC sieht sie beim nächsten Lauf.
@@ -131,6 +140,15 @@ tools/shop.sh        # Shop: http://127.0.0.1:8600   Admin: http://127.0.0.1:860
 - **Batches:** «Geplant» zeigt nach «PDF-Layout bauen» jeden kommenden Drucklauf als Bogen (Bild und PDF),
   so wie er heute verteilt ist. «Erstellt» listet alle Batches, die der Drucker-PC gebaut hat (Datum, Status,
   Bestellungen, Ausnutzung, Grund), mit Bild und PDF, solange das Aufräumen sie nicht gelöscht hat.
+- **Nachdruck nach Fehldruck:** Unter «Erstellt» das fehlgedruckte Bild direkt im Bogen anklicken: Der Bogen
+  öffnet sich gross, das Bild ist schon gewählt. Weitere Bildfelder anklicken (nochmals klicken hebt die Wahl
+  auf), optional einen Grund angeben und wahlweise «Sofort drucken» (sonst kommen sie in den nächsten
+  Drucklauf). Schon nachgedruckte Bilder sind im Bogen gestrichelt markiert. Der Drucker-PC legt für jedes
+  Bild einen neuen Druck `<Druck>-n1` (dann `-n2` …) an: gleiches Original, gleicher Ausschnitt, Rand und
+  Abholtermin, auf dem Bogen mit «Nachdruck» beschriftet. Die Bestellung zeigt so lange «Wird gedruckt», bis
+  der Nachdruck gedruckt ist. Das geht, solange das Original noch da ist (Aufräumen: 60 Tage); ist das Bild
+  des Bogens schon gelöscht, zeigt der Bogen die Felder als Plan mit Druck-Nummer und Name. Bei Batches aus der
+  Zeit vor dieser Funktion liest der Shop die Positionen einmal aus dem PDF (Schnittmarken und Beschriftung).
 - **Druckplanung:** Drucklauf alle … Tage (Standard 7), Prüfzeit, Nachfrist, Puffer vor dem
   Abholtermin, Zwischenraum zwischen den Drucken, Düsenpflege an/aus; dazu wann der nächste Drucklauf ist. Gespeichert in
   `steuerung/einstellungen.json`, gilt ab dem nächsten Lauf und hat Vorrang vor `[triggers]` in `config.toml`.
@@ -197,7 +215,7 @@ Alles Geteilte liegt auf Google Drive (`shared_dir`):
 | `batches/` | fertige Batch-PDFs und Vorschauen |
 | `rejected/` | abgelehnte Bestellungen mit Grund |
 | `status/` | `status.txt` und `letzter_batch.png`, nach jedem Lauf neu, vom Handy lesbar |
-| `steuerung/` | vom Admin: «Jetzt drucken», «sofort drucken», Einstellungen der Druckplanung |
+| `steuerung/` | vom Admin: «Jetzt drucken», «sofort drucken», Termin-Druckfile, Nachdrucke, Einstellungen der Druckplanung |
 | `profile/` | im Admin hochgeladene ICC-Profile |
 | `backup/` | Kopie der Datenbank nach jedem Lauf |
 
@@ -295,7 +313,7 @@ Der Shop legt pro Druck zwei Dateien in `inbox/`, **zuerst das Bild, dann das JS
 
 Der Treiber rechnet **keine** Farben um. Das Programm rechnet jedes Bild selbst mit LittleCMS
 vom eingebetteten Profil (ohne Profil: sRGB) ins ICC-Profil des Papiers um, standardmässig
-farbmetrisch relativ mit Tiefenkompensierung. Pro Papier in `papers.toml` einstellbar.
+farbmetrisch relativ mit Tiefenkompensierung. Pro Papier in `printers/<modell>/papers.toml` einstellbar.
 Dafür muss im Treiber die Farbkorrektur **ausgeschaltet** sein, sonst wird doppelt umgerechnet.
 
 Profile lassen sich auch im Admin hochladen (siehe «Shop»); ein hochgeladenes gilt vor `papers.toml`.
@@ -343,7 +361,7 @@ Farben und die Qualität steuern lässt, ist offen und muss getestet werden.
 
 ## Checkliste, sobald der Drucker da ist
 
-1. Canon-ICC-Profile der Papiere im Admin hochladen (oder in `profiles/` legen und in `papers.toml` eintragen).
+1. Canon-ICC-Profile der Papiere im Admin hochladen (oder in `printers/canon-pro-2600/profiles/` legen und in dessen `papers.toml` eintragen).
 2. **Windows:** pro Papier eine Drucker-Kopie wie oben einrichten. Testen, ob SumatraPDF eine
    Seite von 610 × L mm in Originalgrösse auf die Rolle druckt (Länge, Ausrichtung, Schnitt).
 3. **direct:** prüfen, ob ein PDF über Port 9100 druckt, ob die Länge stimmt und ob die
@@ -365,7 +383,9 @@ Farben und die Qualität steuern lässt, ist offen und muss getestet werden.
 ## Dateien
 
 ```
-autoprint/config.py     config.toml + papers.toml laden
+autoprint/config.py     config.toml, Druckermodell und dessen papers.toml laden
+autoprint/printers.py   Druckermodelle (printers/<modell>/printer.toml)
+printers/               ein Ordner pro Druckermodell, siehe printers/README.md
 autoprint/intake.py     Eingang prüfen, Bestellungen übernehmen
 autoprint/nesting.py    Anordnung auf der Rolle (gerade Schnitte)
 autoprint/planner.py    Auslöser, Auswahl der Drucke für den Batch

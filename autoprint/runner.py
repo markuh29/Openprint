@@ -12,7 +12,8 @@ import os
 import sqlite3
 import time
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from . import backends, db, intake, planner, render
 from .config import Config
@@ -169,6 +170,156 @@ def _clear_done_orders(cfg: Config, conn: sqlite3.Connection, orders: list[str])
     return left
 
 
+# ---------------------------------------------------------------- «print file for a pickup date»
+# All queued prints of one pickup date as ONE print file (not split into batches, no maximum length).
+
+DATE_REQUEST_PREFIX = "termin_"
+DATE_REQUEST_MAX_DAYS = 14
+
+
+def _date_request_path(cfg: Config, due: str):
+    return cfg.paths.control / f"{DATE_REQUEST_PREFIX}{date.fromisoformat(due).isoformat()}.json"
+
+
+def request_date_print(cfg: Config, due: str, by: str = "admin") -> dict:
+    cfg.paths.control.mkdir(parents=True, exist_ok=True)
+    data = {"due": date.fromisoformat(due).isoformat(), "requested_at": db.now_iso(), "by": str(by)[:80]}
+    path = _date_request_path(cfg, due)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, path)
+    return data
+
+
+def pending_date_requests(cfg: Config) -> list[str]:
+    out = []
+    if not cfg.paths.control.is_dir():
+        return out
+    for path in sorted(cfg.paths.control.glob(f"{DATE_REQUEST_PREFIX}*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            due = date.fromisoformat(data["due"]).isoformat()
+            age = (datetime.now(timezone.utc) - db.parse_iso(data["requested_at"])).total_seconds() / 86400
+        except (ValueError, KeyError, TypeError, OSError):
+            continue
+        if age > DATE_REQUEST_MAX_DAYS:
+            log.warning("Druckfile für den Abholtermin %s: Anforderung älter als %d Tage, gelöscht.",
+                        due, DATE_REQUEST_MAX_DAYS)
+            path.unlink(missing_ok=True)
+            continue
+        out.append(due)
+    return out
+
+
+def clear_date_request(cfg: Config, due: str) -> None:
+    _date_request_path(cfg, due).unlink(missing_ok=True)
+
+
+def _date_requests(cfg: Config, conn: sqlite3.Connection) -> str | None:
+    """Print the first requested pickup date that has prints on the loaded paper."""
+    for due in pending_date_requests(cfg):
+        left = conn.execute("SELECT COUNT(*) FROM items WHERE status='queued' AND due=?", (due,)).fetchone()[0]
+        if not left:
+            clear_date_request(cfg, due)
+            log.info("Druckfile für den Abholtermin %s: nichts mehr offen, erledigt.", due)
+            continue
+        plan = planner.plan_for_date(cfg, conn, due)
+        if plan is None:
+            log.warning("PAPIER WECHSELN: Druckfile für den Abholtermin %s braucht ein anderes Papier", due)
+            continue
+        message = _print(cfg, conn, plan, plan.reason)
+        if not conn.execute("SELECT COUNT(*) FROM items WHERE status='queued' AND due=?", (due,)).fetchone()[0]:
+            clear_date_request(cfg, due)
+        return message
+    return None
+
+
+# ---------------------------------------------------------------- reprint after a misprint
+# The admin picks prints of a batch; the printer PC adds a new print for each (same original,
+# crop, border, pickup date), named <item>-n1, -n2, ... and labelled «Nachdruck» on the sheet.
+
+REPRINT_PREFIX = "nachdruck_"
+
+
+class ReprintError(ValueError):
+    pass
+
+
+def request_reprint(cfg: Config, item_ids: list[str], reason: str = "", now: bool = False,
+                    by: str = "admin") -> dict:
+    ids = [str(i) for i in item_ids if str(i).strip()]
+    if not ids:
+        raise ReprintError("Keine Drucke ausgewählt")
+    cfg.paths.control.mkdir(parents=True, exist_ok=True)
+    data = {"item_ids": ids, "reason": str(reason).strip()[:200], "now": bool(now),
+            "requested_at": db.now_iso(), "by": str(by)[:80]}
+    path = cfg.paths.control / f"{REPRINT_PREFIX}{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, path)
+    return data
+
+
+def pending_reprints(cfg: Config) -> list[dict]:
+    out = []
+    if cfg.paths.control.is_dir():
+        for path in sorted(cfg.paths.control.glob(f"{REPRINT_PREFIX}*.json")):
+            try:
+                out.append({**json.loads(path.read_text(encoding="utf-8")), "file": path.name})
+            except (ValueError, OSError):
+                continue
+    return out
+
+
+def create_reprint(conn: sqlite3.Connection, item_id: str, reason: str = "") -> str:
+    """A new queued print like `item_id` (which must have been printed). Returns the new item_id."""
+    row = conn.execute("SELECT * FROM items WHERE item_id=?", (item_id,)).fetchone()
+    if row is None:
+        raise ReprintError(f"{item_id}: unbekannter Druck")
+    if row["status"] != "printed":
+        raise ReprintError(f"{item_id}: ist noch nicht gedruckt")
+    if not Path(row["image_path"]).is_file():
+        raise ReprintError(f"{item_id}: Original schon gelöscht (Aufräumen), Nachdruck nur mit neuem Upload")
+    base = row["reprint_of"] or item_id
+    n = conn.execute("SELECT COUNT(*) FROM items WHERE reprint_of=?", (base,)).fetchone()[0] + 1
+    new_id = f"{base}-n{n}"
+    while conn.execute("SELECT 1 FROM items WHERE item_id=?", (new_id,)).fetchone():
+        n += 1
+        new_id = f"{base}-n{n}"
+    values = dict(row)
+    values.update(item_id=new_id, status="queued", batch_id=None, ingested_at=db.now_iso(), reprint_of=base,
+                  note=f"Nachdruck von {item_id}" + (f": {reason}" if reason else ""))
+    cols = list(values)
+    conn.execute(f"INSERT INTO items({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [values[c] for c in cols])
+    return new_id
+
+
+def take_reprint_requests(cfg: Config, conn: sqlite3.Connection) -> list[str]:
+    """Turn reprint requests into queued prints. Returns the order ids to print at once."""
+    urgent: list[str] = []
+    for req in pending_reprints(cfg):
+        made = []
+        for iid in req.get("item_ids", []):
+            try:
+                conn.execute("BEGIN")
+                new_id = create_reprint(conn, iid, req.get("reason", ""))
+                conn.execute("COMMIT")
+                made.append(new_id)
+                log.info("Nachdruck %s für %s angelegt (%s)", new_id, iid, req.get("reason") or "ohne Grund")
+            except ReprintError as exc:
+                conn.execute("ROLLBACK")
+                log.warning("Nachdruck nicht möglich: %s", exc)
+        if req.get("now"):
+            for new_id in made:
+                order = conn.execute("SELECT order_id FROM items WHERE item_id=?", (new_id,)).fetchone()["order_id"]
+                if order not in urgent:
+                    urgent.append(order)
+        (cfg.paths.control / req["file"]).unlink(missing_ok=True)
+    for order in urgent:
+        request_order_print(cfg, order, by="nachdruck")
+    return urgent
+
+
 # ---------------------------------------------------------------- one run
 
 def _local_time(dt: datetime) -> str:
@@ -178,7 +329,7 @@ def _local_time(dt: datetime) -> str:
 
 
 def run_once(cfg: Config, conn: sqlite3.Connection, force: bool = False, check_now: bool = False,
-             skip_final_wait: bool = False, run_now: bool = False) -> str:
+             skip_final_wait: bool = False, run_now: bool = False, now: datetime | None = None) -> str:
     """One scheduler tick (every 15 minutes is fine: outside the check time it only takes in new
     files and looks for requests in steuerung/).
 
@@ -187,14 +338,16 @@ def run_once(cfg: Config, conn: sqlite3.Connection, force: bool = False, check_n
       only if a pickup date would be missed before the next run (see planner).
     - A decision to print waits final_check_minutes, takes in orders that arrived meanwhile and
       prints then. check_now / skip_final_wait / run_now are for the test page of the admin.
+    - now: only for the test page, to simulate the next scheduled run (see planner.simulated_run_time).
     """
     recover(conn)
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     if not db.get_meta(conn, "first_run_at"):
         db.set_meta(conn, "first_run_at", db.now_iso())
     t = cfg.triggers
 
     got = intake.run(cfg, conn)
+    take_reprint_requests(cfg, conn)
     for iid in got.accepted:
         log.info("Neu in der Warteschlange: %s", iid)
     for name, reason in got.rejected:
@@ -224,6 +377,11 @@ def run_once(cfg: Config, conn: sqlite3.Connection, force: bool = False, check_n
         if request and not message.startswith("Batch verworfen"):
             clear_request(cfg)      # done, nothing to print, or failed: never print twice by accident
         _clear_done_orders(cfg, conn, orders)
+        return message
+
+    # 1b. «Druckfile für Abholtermin»: everything of that date in one file
+    message = _date_requests(cfg, conn)
+    if message:
         return message
 
     # 2. «sofort drucken» for an order whose prints are on the loaded paper
@@ -326,8 +484,8 @@ def _print(cfg: Config, conn: sqlite3.Connection, plan: planner.Plan, manual_rea
         log.error("Druck %s zurückgestellt: %s", exc.item_id, exc)
         return f"Batch verworfen, {exc.item_id} zurückgestellt. Nächster Lauf versucht es ohne."
 
-    conn.execute("UPDATE batches SET status='sending', pdf_path=?, preview_path=? WHERE batch_id=?",
-                 (str(files.pdf), str(files.preview), batch_id))
+    conn.execute("UPDATE batches SET status='sending', pdf_path=?, preview_path=?, layout=? WHERE batch_id=?",
+                 (str(files.pdf), str(files.preview), json.dumps(sheet_layout(cfg, plan)), batch_id))
     try:
         msg = backends.send(cfg, cfg.paper(plan.paper_id), files.pdf)
     except backends.SendFailed as exc:
@@ -371,6 +529,15 @@ def _maintenance(cfg: Config, conn: sqlite3.Connection, idle: float) -> str:
     mark_printed(conn, batch_id)
     log.info("%s: %s", reason, msg)
     return f"Batch {batch_id} ({reason}): {msg}"
+
+
+def sheet_layout(cfg: Config, plan: planner.Plan) -> dict:
+    """Where each print sits on the sheet (trim box, mm from the top left of the page): lets the
+    admin pick prints in the batch picture, e.g. for a reprint."""
+    lay = cfg.layout
+    return {"page_w": cfg.paper(plan.paper_id).roll_width_mm, "page_h": plan.length_mm,
+            "items": [{"id": p.id, "x": round(lay.side_margin_mm + p.x, 1), "y": round(lay.lead_margin_mm + p.y, 1),
+                       "w": p.w, "h": p.h} for p in plan.packing.placements]}
 
 
 def mark_printed(conn: sqlite3.Connection, batch_id: str) -> None:

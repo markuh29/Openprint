@@ -1,4 +1,4 @@
-"""Load config.toml and papers.toml into simple dataclasses."""
+"""Load config.toml, the printer model (printers/<model>/) and its papers.toml into dataclasses."""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,8 @@ import os
 import re
 import tomllib
 from dataclasses import dataclass, field, fields
+
+from .printers import REPO_PRINTERS, PrinterModel, PrinterModelError, load_model
 from pathlib import Path
 
 
@@ -104,6 +106,7 @@ class Config:
     papers: dict[str, Paper] = field(default_factory=dict)
     raw: dict = field(default_factory=dict)   # the whole config.toml, e.g. for [shop]
     trigger_overrides: dict = field(default_factory=dict)  # values set in the admin (steuerung/)
+    model: PrinterModel | None = None         # printers/<model>/printer.toml
 
     def paper(self, paper_id: str) -> Paper:
         try:
@@ -140,11 +143,28 @@ def load(config_path: str | Path = "config.toml", papers_path: str | Path | None
         tmp=under(local, "tmp", "tmp"),
     )
 
-    papers_path = Path(papers_path) if papers_path else base / raw.get("papers_file", "papers.toml")
+    model_id = raw.get("printer_model")
+    if not model_id:
+        raise PrinterModelError("config.toml: printer_model fehlt, z. B. printer_model = \"canon-pro-2600\"")
+    model = load_model(model_id, [base / raw.get("printers_dir", "printers"), REPO_PRINTERS])
+    printer = Printer(**raw.get("printer", {}))
+    if printer.backend not in model.backends:
+        raise PrinterModelError(f"{model.name} kann nicht per «{printer.backend}» drucken "
+                                f"(möglich: {', '.join(model.backends)})")
+
+    if papers_path:
+        papers_path = Path(papers_path)
+    elif raw.get("papers_file"):                       # own papers file instead of the model's
+        papers_path = base / raw["papers_file"]
+    else:
+        papers_path = model.papers_file
     papers_raw = tomllib.loads(papers_path.read_text(encoding="utf-8")).get("papers", {})
     papers = {}
     for pid, pr in papers_raw.items():
         paper = Paper(id=pid, **pr)
+        if not model.roll_width_min_mm <= paper.roll_width_mm <= model.roll_width_max_mm:
+            raise PrinterModelError(f"Papier {pid}: Rollenbreite {paper.roll_width_mm:g} mm passt nicht in den "
+                                    f"{model.name} ({model.roll_width_min_mm:g}–{model.roll_width_max_mm:g} mm)")
         if paper.icc and not Path(paper.icc).is_absolute():
             paper.icc = str(papers_path.parent / paper.icc)
         uploaded = paths.profiles / f"{pid}.icc"
@@ -157,20 +177,21 @@ def load(config_path: str | Path = "config.toml", papers_path: str | Path | None
     for key in sorted(set(raw_triggers) - known):
         logging.getLogger("autoprint").warning("[triggers] %s gibt es nicht mehr und wird ignoriert", key)
     triggers = Triggers(**{k: v for k, v in raw_triggers.items() if k in known})
-    layout = Layout(**raw.get("layout", {}))
+    layout = Layout(**{**model.layout, **raw.get("layout", {})})   # the model's defaults, config.toml wins
     overrides = read_trigger_overrides(paths.control)
     for key, value in overrides.items():
         setattr(layout if key in LAYOUT_LIMITS else triggers, key, value)
 
     return Config(
         paths=paths,
-        printer=Printer(**raw.get("printer", {})),
+        printer=printer,
         layout=layout,
         triggers=triggers,
         cleanup=Cleanup(**raw.get("cleanup", {})),
         papers=papers,
         raw=raw,
         trigger_overrides=overrides,
+        model=model,
     )
 
 

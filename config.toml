@@ -1,6 +1,9 @@
 # Autoprint configuration. All lengths in millimetres.
 
-papers_file = "papers.toml"
+# Druckermodell: Ordner printers/<modell>/ mit printer.toml (was der Drucker kann und braucht),
+# papers.toml (Papiere) und profiles/ (ICC). Andere Drucker: siehe printers/README.md.
+printer_model = "canon-pro-2600"
+# papers_file = "meine_papiere.toml"   # optional: eigene Papierliste statt der des Modells
 
 [paths]
 # shared_dir: may be in Google Drive. Holds inbox/, store/, batches/, rejected/, status/, backup/.
@@ -13,20 +16,18 @@ shared_dir = "data"
 local_dir = ""
 
 [printer]
-backend = "dryrun"         # dryrun = print nothing | windows = Canon driver | direct = PDF to the printer
+backend = "dryrun"         # dryrun = print nothing | windows = printer driver | direct = straight to the printer
+                           # (which ones a printer supports: printers/<model>/printer.toml)
 default_paper = "canon-pro-luster"   # used until `set-paper` is run once
 host = ""                  # printer IP for backend "direct"
 port = 9100
 sumatra_path = 'C:\Program Files\SumatraPDF\SumatraPDF.exe'
 
 [layout]
-side_margin_mm = 5         # paper edge -> trim edge
-lead_margin_mm = 15
-trail_margin_mm = 15
+# side_margin_mm, lead_margin_mm, trail_margin_mm, min_length_mm and max_length_mm come from the
+# printer model (printers/<model>/printer.toml); set them here only to override.
 gutter_mm = 8              # gap between prints (crop marks and labels sit here); admin may override, 4-20
 bleed_mm = 1               # image runs 1 mm past the trim line, so no white edge after cutting
-min_length_mm = 200
-max_length_mm = 3000
 allow_rotation = true
 render_dpi = 300
 jpeg_quality = 95          # 0 = lossless (much larger PDFs)

@@ -75,6 +75,7 @@ async function loadQueue() {
   }
   $('loadedSel').value = q.loaded_paper;
   $('runBtn').hidden = q.backend !== 'dryrun';
+  $('printerName').textContent = q.printer ? `· ${q.printer.name}${q.backend === 'dryrun' ? ' (Testmodus)' : ''}` : '';
   const req = q.print_request;
   $('requestBox').hidden = !req;
   if (req) {
@@ -108,6 +109,7 @@ async function printSide(path, body) {
     loadQueue();
     loadOrders();
     loadBatches();
+    loadDateFiles();
   }
 }
 
@@ -116,12 +118,31 @@ let lastPlan = null;
 const runDay = (iso) => new Date(iso).toLocaleDateString('de-CH', { weekday: 'short', day: 'numeric', month: 'numeric', year: 'numeric' });
 const metres = (mm) => `${(mm / 1000).toLocaleString('de-CH', { maximumFractionDigits: 2 })} m`;
 
-function batchCard({ title, sub, status, url, pdf, note }) {
+// Clickable print fields over a sheet picture (positions in % of the page).
+function pickFields(layout, prints, attr = 'data-id', text = false) {
+  if (!layout) return '';
+  const info = Object.fromEntries(prints.map((p) => [p.id, p]));
+  return layout.items.filter((it) => info[it.id]).map((it) => {
+    const p = info[it.id];
+    const done = p.reprinted.length || p.requested;
+    const tip = `${p.id} ${p.label || ''} · ${p.w / 10}×${p.h / 10} cm`
+      + (p.reprinted.length ? ` · schon nachgedruckt (${p.reprinted.join(', ')})` : p.requested ? ' · Nachdruck angefordert' : '')
+      + ' · anklicken für Nachdruck';
+    return `<button type="button" class="pick${done ? ' done' : ''}" ${attr}="${esc(it.id)}" title="${esc(tip)}"
+      style="left:${it.x / layout.page_w * 100}%;top:${it.y / layout.page_h * 100}%;width:${it.w / layout.page_w * 100}%;height:${it.h / layout.page_h * 100}%">${
+      text ? `<span class="pick-text">${esc(p.id)}<br>${esc(p.label || '')}</span>` : ''}</button>`;
+  }).join('');
+}
+
+function batchCard({ title, sub, status, url, pdf, note, actions, picks }) {
+  const img = url ? `<img src="${esc(url)}?t=${Date.now()}" alt="${esc(title)}" loading="lazy">` : '';
   return `<figure class="batch-card${status ? ' st-' + status : ''}">
-      ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener" class="batch-img"><img src="${esc(url)}?t=${Date.now()}" alt="${esc(title)}" loading="lazy"></a>`
-            : '<div class="batch-img empty">kein Bild mehr</div>'}
+      ${!url ? '<div class="batch-img empty">kein Bild mehr</div>'
+        : picks ? `<div class="batch-img"><div class="pick-sheet">${img}${picks}</div></div>`
+        : `<a href="${esc(url)}" target="_blank" rel="noopener" class="batch-img">${img}</a>`}
       <figcaption><strong>${esc(title)}</strong><span>${sub}</span>${note ? `<span class="muted">${note}</span>` : ''}
-        ${pdf ? `<a href="${esc(pdf)}" target="_blank" rel="noopener">PDF öffnen</a>` : ''}</figcaption>
+        ${picks ? `<a href="${esc(url)}" target="_blank" rel="noopener">Bild öffnen</a>` : ''}
+        ${pdf ? `<a href="${esc(pdf)}" target="_blank" rel="noopener">PDF öffnen</a>` : ''}${actions || ''}</figcaption>
     </figure>`;
 }
 
@@ -136,8 +157,11 @@ function showPlanned(p) {
     || '<p class="muted small">Nichts geplant.</p>';
 }
 
+let madeBatches = [];
+
 async function loadBatches() {
   const list = await api('/api/admin/batches');
+  madeBatches = list;
   $('madeBatches').innerHTML = list.map((b) => batchCard({
     title: `${date(b.created_at)} · ${b.status_text}`,
     status: b.status,
@@ -145,8 +169,66 @@ async function loadBatches() {
                  : `Düsenpflege · ${metres(b.length_mm)} · ${esc(b.paper)}`,
     note: esc([b.orders.length ? 'Bestellungen ' + b.orders.join(', ') : '', b.reason || '', b.error || ''].filter(Boolean).join(' · ')),
     url: b.preview_url, pdf: b.pdf_url,
+    picks: b.status === 'sent' && b.layout && b.preview_url
+      ? pickFields(b.layout, b.prints, `data-batch="${esc(b.batch_id)}" data-print`) : '',
+    actions: b.status === 'sent' && b.layout && b.prints.length
+      ? `<button type="button" class="link" data-reprint="${esc(b.batch_id)}">Nachdruck…</button>`
+        + (b.prints.some((p) => p.reprinted.length || p.requested) ? ` <span class="muted">(${b.prints.filter((p) => p.reprinted.length || p.requested).length} nachgedruckt)</span>` : '')
+      : '',
   })).join('') || '<p class="muted small">Noch keine Batches.</p>';
+  $('madeBatches').querySelectorAll('[data-reprint]').forEach((btn) => {
+    btn.onclick = () => openReprint(madeBatches.find((b) => b.batch_id === btn.dataset.reprint));
+  });
+  $('madeBatches').querySelectorAll('.pick[data-print]').forEach((el) => {   // a click in the sheet: reprint this one
+    el.onclick = () => openReprint(madeBatches.find((b) => b.batch_id === el.dataset.batch), [el.dataset.print]);
+  });
 }
+
+// ---------- reprint after a misprint: pick the prints in the batch picture ----------
+function openReprint(b, preselect = []) {
+  const dlg = $('reprintDialog');
+  const chosen = new Set(preselect);
+  const lay = b.layout;
+  const info = Object.fromEntries(b.prints.map((p) => [p.id, p]));
+  $('reprintTitle').textContent = `Nachdruck aus dem Batch vom ${date(b.created_at)}`;
+  // the sheet picture; once the cleanup has deleted it, the fields are drawn as a plan of the sheet
+  $('reprintSheet').innerHTML = b.preview_url
+    ? `<div class="pick-sheet"><img src="${esc(b.preview_url)}" alt="Bogen">${pickFields(lay, b.prints)}</div>`
+    : `<div class="pick-sheet plan" style="aspect-ratio:${lay.page_w}/${lay.page_h}">${pickFields(lay, b.prints, 'data-id', true)}</div>`;
+  const sync = () => {
+    $('reprintSheet').querySelectorAll('.pick').forEach((el) => el.classList.toggle('on', chosen.has(el.dataset.id)));
+    $('reprintChosen').innerHTML = chosen.size
+      ? [...chosen].map((id) => { const p = info[id]; return `<li><strong>${esc(id)}</strong> ${esc(p.label || '')} · ${p.w / 10}×${p.h / 10} cm`
+          + (p.reprinted.length ? '<br><span class="warn">schon einmal nachgedruckt</span>' : '') + '</li>'; }).join('')
+      : '<li class="muted">Noch nichts gewählt: fehlgedruckte Bilder im Bogen anklicken.</li>';
+    $('reprintGo').disabled = !chosen.size;
+    $('reprintGo').textContent = chosen.size ? `${chosen.size} ${chosen.size === 1 ? 'Druck' : 'Drucke'} nachdrucken` : 'Drucke auswählen';
+  };
+  const toggle = (id) => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); sync(); };
+  $('reprintSheet').querySelectorAll('.pick').forEach((el) => { el.onclick = () => toggle(el.dataset.id); });
+  $('reprintReason').value = '';
+  $('reprintNow').checked = false;
+  $('reprintMsg').hidden = true;
+  sync();
+  $('reprintGo').onclick = async () => {
+    $('reprintGo').disabled = true;
+    try {
+      const r = await api('/api/admin/reprint', { item_ids: [...chosen], reason: $('reprintReason').value, now: $('reprintNow').checked });
+      $('reprintMsg').className = 'small q-good';
+      $('reprintMsg').textContent = r.message;
+      $('reprintMsg').hidden = false;
+      loadBatches(); loadQueue(); loadOrders(); loadDateFiles();
+      setTimeout(() => dlg.close(), 1800);
+    } catch (err) {
+      $('reprintMsg').className = 'small warn';
+      $('reprintMsg').textContent = err.message;
+      $('reprintMsg').hidden = false;
+      $('reprintGo').disabled = false;
+    }
+  };
+  dlg.showModal();
+}
+$('reprintCancel').onclick = () => $('reprintDialog').close();
 
 function show(r) {
   const p = r.plan;
@@ -169,7 +251,7 @@ function show(r) {
         <a href="#batchPanel">Alle geplanten Bögen ansehen</a></span>`);
     }
   } else if (r.message) {
-    $('decision').className = `decision ${r.message.startsWith('Batch') ? 'go' : 'wait'}`;
+    $('decision').className = `decision ${r.message.includes('Batch ') ? 'go' : 'wait'}`;
     $('decision').textContent = r.message;
   } else {
     $('decision').className = 'decision wait';
@@ -192,6 +274,82 @@ function show(r) {
     $('pdfLink').hidden = true;
   }
 }
+
+// ---------- print file for one pickup date ----------
+let dateFiles = { dates: [], requested: [] };
+
+async function loadDateFiles() {
+  dateFiles = await api('/api/admin/date-files');
+  const sel = $('dateSel');
+  const keep = sel.value;
+  sel.innerHTML = dateFiles.dates.map((d) => `<option value="${d.due}">${shortDay(d.due)} · ${d.loaded} Drucke`
+    + `${d.other ? ` (+ ${d.other} auf anderem Papier)` : ''}${d.requested ? ' · angefordert' : ''}</option>`).join('')
+    || '<option value="">keine offenen Drucke mit Abholtermin</option>';
+  if (keep && dateFiles.dates.some((d) => d.due === keep)) sel.value = keep;
+  $('dateFileBtn').disabled = !dateFiles.dates.length;
+}
+
+function showDateFile(r) {
+  const requested = dateFiles.requested.includes(r.due);
+  const box = $('dateFileResult');
+  box.hidden = false;
+  box.innerHTML = `
+    <div class="stats">
+      <div><span>Drucke</span><strong>${r.count}</strong></div>
+      <div><span>Rollenlänge</span><strong>${metres(r.length_mm)}</strong></div>
+      <div><span>Ausnutzung</span><strong>${Math.round(r.efficiency * 100)} %</strong></div>
+      <div><span>Termin</span><strong>${shortDay(r.due)}</strong></div>
+    </div>
+    ${r.too_long ? `<p class="warn small">Länger als die eingestellte Höchstlänge (${metres(r.max_length_mm)}): prüfen, ob Drucker und Rolle das schaffen.</p>` : ''}
+    ${r.other ? `<p class="warn small">${r.other} weitere Drucke für diesen Termin brauchen ein anderes Papier: dafür das Papier wechseln und nochmals erstellen.</p>` : ''}
+    <div class="sorting">${(r.sorting || []).map((s) => `<div><strong>${esc(s.order_id)}</strong>: ${s.items.map(esc).join(', ')}
+      ${s.complete ? '<span class="ok-tag">· danach komplett</span>' : `<span class="muted">· fehlt noch: ${s.missing.map(esc).join(', ')}</span>`}</div>`).join('')}</div>
+    <div class="batch-grid">${batchCard({ title: `Druckfile ${shortDay(r.due)}`, sub: `${r.count} Drucke · ${Math.round(r.efficiency * 100)} % · ${metres(r.length_mm)}`, url: r.preview_url, pdf: r.pdf_url })}</div>
+    <div class="buttons">
+      ${requested
+        ? `<span class="request-box">Angefordert: Der Drucker-PC druckt es beim nächsten Lauf. <button type="button" class="link" id="dateCancel">zurückziehen</button></span>`
+        : '<button type="button" class="btn primary" id="datePrint">Diesen Druckfile drucken</button>'}
+    </div>
+    <p id="dateMsg" class="small" hidden></p>`;
+  const msg = (text, cls) => { $('dateMsg').className = `small ${cls}`; $('dateMsg').textContent = text; $('dateMsg').hidden = false; };
+  if (!requested) {
+    $('datePrint').onclick = async () => {
+      if (!confirm(`Alle ${r.count} Drucke für den ${shortDay(r.due)} als ein Druckfile (${metres(r.length_mm)}) drucken?`)) return;
+      $('datePrint').disabled = true;
+      try {
+        const res = await api(`/api/admin/date-files/${r.due}/print`, {});
+        await loadDateFiles();
+        msg(res.message, res.message.includes('Batch ') ? 'q-good' : '');
+        loadQueue(); loadOrders(); loadBatches();
+      } catch (err) {
+        msg(err.message, 'warn');
+        $('datePrint').disabled = false;
+      }
+    };
+  } else {
+    $('dateCancel').onclick = async () => {
+      await fetch(`/api/admin/date-files/${r.due}/print`, { method: 'DELETE' });
+      await loadDateFiles();
+      showDateFile(r);
+    };
+  }
+}
+
+$('dateFileBtn').onclick = async () => {
+  const due = $('dateSel').value;
+  if (!due) return;
+  const btn = $('dateFileBtn');
+  btn.disabled = true;
+  $('dateFileResult').hidden = false;
+  $('dateFileResult').innerHTML = '<p class="muted small">Arbeite … (alle Bilder werden zugeschnitten und ins Papierprofil umgerechnet)</p>';
+  try {
+    showDateFile(await api(`/api/admin/date-files/${due}/preview`, {}));
+  } catch (err) {
+    $('dateFileResult').innerHTML = `<p class="warn small">${esc(err.message)}</p>`;
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 // ---------- pickup days ----------
 let pickup = { days: [], bookable: [], bookings: {}, lead_days: 7 };
@@ -372,8 +530,9 @@ $('forceBtn').onclick = () => {
   if (!confirm(`Jetzt drucken, auch wenn die Ausnutzung noch tief ist?${detail}`)) return;
   printSide('/api/print-request', {});
 };
-$('reload').onclick = () => { loadOrders(); loadQueue(); loadBatches(); };
+$('reload').onclick = () => { loadOrders(); loadQueue(); loadBatches(); loadDateFiles(); };
 Promise.all([loadPickup(), loadQueue()]).then(loadOrders);
 loadPapers();
 loadPlan();
 loadBatches();
+loadDateFiles();

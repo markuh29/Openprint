@@ -11,7 +11,7 @@ import secrets
 import shutil
 import sys
 from dataclasses import asdict
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
@@ -356,6 +356,7 @@ def api_queue():
                         "order_requests": runner.pending_order_requests(c),
                         "forced_other_paper": planner.forced_on_other_paper(c, conn, runner.pending_order_requests(c)),
                         "loaded_paper": planner.loaded_paper(c, conn),
+                        "printer": {"id": c.model.id, "name": c.model.name} if c.model else None,
                         "papers": [{"id": p.id, "name": p.name} for p in c.papers.values()]})
     finally:
         conn.close()
@@ -434,6 +435,40 @@ BATCH_STATUS = {"building": "wird gebaut", "sending": "wird gesendet", "sent": "
                 "unknown": "unklar", "discarded": "verworfen"}
 
 
+@app.post("/api/admin/reprint")
+def api_admin_reprint():
+    """Reprint after a misprint: the printer PC adds a new print for each chosen one (same original,
+    crop and pickup date). now = print it right away instead of in the next print run."""
+    c = cfg()
+    body = request.get_json(silent=True) or {}
+    ids = [str(i) for i in body.get("item_ids") or []]
+    conn = db.connect(c.paths.db)
+    try:
+        for iid in ids:            # check here too, so the admin gets the reason at once
+            row = conn.execute("SELECT status, image_path FROM items WHERE item_id=?", (iid,)).fetchone()
+            if row is None or row["status"] != "printed":
+                return error(f"{iid}: nur gedruckte Drucke lassen sich nachdrucken")
+            if not Path(row["image_path"]).is_file():
+                return error(f"{iid}: Original schon gelöscht (Aufräumen), Nachdruck nur mit neuem Upload")
+        try:
+            runner.request_reprint(c, ids, body.get("reason", ""), bool(body.get("now")))
+        except runner.ReprintError as exc:
+            return error(str(exc))
+        if c.printer.backend != "dryrun":
+            return jsonify({"message": f"Nachdruck von {len(ids)} Drucken angefordert: Der Drucker-PC übernimmt ihn"
+                            " beim nächsten Lauf" + (" und druckt sofort." if body.get("now") else
+                                                     " und druckt ihn im nächsten Drucklauf.")})
+        with runner.lock(c):                 # test mode: the printer PC's part right away
+            runner.take_reprint_requests(c, conn)
+    except runner.Locked as exc:
+        return error(str(exc), 409)
+    finally:
+        conn.close()
+    if body.get("now"):
+        return _run(c, False)
+    return jsonify({"message": f"Nachdruck von {len(ids)} Drucken angelegt: kommt in den nächsten Drucklauf."})
+
+
 @app.get("/api/admin/batches")
 def api_admin_batches():
     """Every batch the print PC has built, newest first, with its files while they still exist."""
@@ -443,7 +478,8 @@ def api_admin_batches():
         rows = conn.execute(
             "SELECT b.*, (SELECT COUNT(*) FROM items i WHERE i.batch_id = b.batch_id) AS n,"
             " (SELECT GROUP_CONCAT(DISTINCT i.order_id) FROM items i WHERE i.batch_id = b.batch_id) AS orders"
-            " FROM batches b ORDER BY b.created_at DESC LIMIT 200").fetchall()
+            " FROM batches b ORDER BY b.created_at DESC, b.rowid DESC LIMIT 200").fetchall()
+        requested = {i for req in runner.pending_reprints(c) for i in req.get("item_ids", [])}
         out = []
         for r in rows:
             files = {}
@@ -451,7 +487,26 @@ def api_admin_batches():
                 if r[col] and (c.paths.batches / r["batch_id"] / Path(r[col]).name).is_file():
                     files[key] = f"/batches/{r['batch_id']}/{Path(r[col]).name}"
             paper = c.papers.get(r["paper_id"])
+            layout = json.loads(r["layout"]) if r["layout"] else None
+            if layout is None and r["pdf_path"] and r["status"] == "sent":
+                # built before the layout was stored: read it back from the PDF once
+                pdf = c.paths.batches / r["batch_id"] / Path(r["pdf_path"]).name
+                ids = {x["item_id"] for x in conn.execute("SELECT item_id FROM items WHERE batch_id=?", (r["batch_id"],))}
+                layout = render.layout_from_pdf(pdf, ids) if pdf.is_file() else None
+                if layout:
+                    conn.execute("UPDATE batches SET layout=? WHERE batch_id=?", (json.dumps(layout), r["batch_id"]))
+            prints = []
+            for it in conn.execute("SELECT item_id, label, width_mm, height_mm, status, reprint_of FROM items"
+                                   " WHERE batch_id=? ORDER BY item_id", (r["batch_id"],)):
+                base = it["reprint_of"] or it["item_id"]
+                again = [x["item_id"] for x in conn.execute(
+                    "SELECT item_id FROM items WHERE reprint_of=? AND item_id<>? AND ingested_at >= ? ORDER BY item_id",
+                    (base, it["item_id"], r["created_at"]))]
+                prints.append({"id": it["item_id"], "label": it["label"], "w": it["width_mm"], "h": it["height_mm"],
+                               "status": it["status"], "reprint": bool(it["reprint_of"]), "reprinted": again,
+                               "requested": it["item_id"] in requested})
             out.append({"batch_id": r["batch_id"], "paper": paper.name if paper else r["paper_id"],
+                        "layout": layout, "prints": prints,
                         "status": r["status"], "status_text": BATCH_STATUS.get(r["status"], r["status"]),
                         "reason": r["reason"], "length_mm": round(r["length_mm"] or 0), "efficiency": r["efficiency"],
                         "created_at": r["created_at"], "sent_at": r["sent_at"], "error": r["error"],
@@ -506,6 +561,77 @@ def api_order_print_now_cancel(order_no):
     return jsonify({"ok": True})
 
 
+# ---------- «Druckfile für Abholtermin»: all open prints of one pickup date in ONE file ----------
+
+def _due_arg(due: str) -> str:
+    try:
+        return date.fromisoformat(due).isoformat()
+    except ValueError:
+        abort(400)
+
+
+@app.get("/api/admin/date-files")
+def api_date_files():
+    c = cfg()
+    conn = db.connect(c.paths.db)
+    try:
+        requested = set(runner.pending_date_requests(c))
+        dates = [{**d, "requested": d["due"] in requested} for d in planner.pending_dates(c, conn)]
+        return jsonify({"dates": dates, "requested": sorted(requested), "loaded_paper": planner.loaded_paper(c, conn),
+                        "max_length_mm": c.layout.max_length_mm})
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/date-files/<due>/preview")
+def api_date_file_preview(due):
+    """Build the print file for this pickup date as a trial (nothing is marked printed)."""
+    c = cfg()
+    due = _due_arg(due)
+    conn = db.connect(c.paths.db)
+    try:
+        with runner.lock(c):
+            intake.run(c, conn)
+            plan = planner.plan_for_date(c, conn, due)
+            other = next((d["other"] for d in planner.pending_dates(c, conn) if d["due"] == due), 0)
+            if plan is None:
+                return error(f"Keine offenen Drucke für den {due} auf dem eingelegten Papier"
+                             + (f" ({other} auf anderem Papier)" if other else ""))
+            batch_id = f"vorschau_termin_{due}_" + datetime.now().strftime("%H%M%S")
+            try:
+                files = render.build(c, conn, plan, batch_id)
+            except render.RenderItemError as exc:
+                return error(f"Bild von {exc.item_id} lässt sich nicht verarbeiten: {exc}")
+            return jsonify({"due": due, "count": len(plan.item_ids), "other": other, "reason": plan.reason,
+                            "length_mm": round(plan.length_mm), "efficiency": plan.efficiency,
+                            "too_long": plan.length_mm > c.layout.max_length_mm, "max_length_mm": c.layout.max_length_mm,
+                            "sorting": _sorting_list(c, plan.item_ids),
+                            "preview_url": f"/batches/{batch_id}/{files.preview.name}",
+                            "pdf_url": f"/batches/{batch_id}/{files.pdf.name}"})
+    except runner.Locked as exc:
+        return error(str(exc), 409)
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/date-files/<due>/print")
+def api_date_file_print(due):
+    """The printer PC prints this date's file on its next run (in test mode: right away)."""
+    c = cfg()
+    due = _due_arg(due)
+    runner.request_date_print(c, due)
+    if c.printer.backend == "dryrun":
+        return _run(c, False)
+    return jsonify({"message": f"Druckfile für den {due} angefordert: Der Drucker-PC druckt es beim nächsten Lauf"
+                    " (spätestens in 15 Minuten) als einen Druck. Liegt ein anderes Papier, wartet es darauf."})
+
+
+@app.delete("/api/admin/date-files/<due>/print")
+def api_date_file_print_cancel(due):
+    runner.clear_date_request(cfg(), _due_arg(due))
+    return jsonify({"ok": True})
+
+
 @app.delete("/api/print-request")
 def api_print_request_cancel():
     runner.clear_request(cfg())
@@ -513,15 +639,19 @@ def api_print_request_cancel():
 
 
 def _run(c, force: bool, as_check: bool = False):
-    """Test page: «Zeitplaner-Lauf» acts as if it were check time and skips the grace period."""
+    """Test page: «Zeitplaner-Lauf» simulates the next scheduled print run: the clock is set to its
+    time, so it prints exactly what «PDF-Layout bauen» showed, and the next click is the run after."""
     conn = db.connect(c.paths.db)
     try:
         with runner.lock(c):
+            when = planner.simulated_run_time(c, conn) if as_check else None
             message = runner.run_once(c, conn, force=force, check_now=as_check, skip_final_wait=as_check,
-                                      run_now=as_check)
+                                      run_now=as_check, now=when)
+            if when:
+                message = f"Simuliert: Drucklauf vom {when.astimezone().strftime('%d.%m.%Y %H:%M')}. {message}"
             out = {"message": message}
             last = conn.execute("SELECT * FROM batches ORDER BY created_at DESC LIMIT 1").fetchone()
-            if last and last["preview_path"] and message.startswith("Batch"):
+            if last and last["preview_path"] and "Batch " in message:
                 items = [r["item_id"] for r in conn.execute("SELECT item_id FROM items WHERE batch_id=?",
                                                               (last["batch_id"],))]
                 out["sorting"] = _sorting_list(c, items)

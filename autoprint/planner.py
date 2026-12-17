@@ -246,13 +246,52 @@ def plan_for_items(cfg: Config, conn: sqlite3.Connection, item_ids: list[str], r
                 left_over=len(rows) - len(selected))
 
 
-def preview_plan(cfg: Config, conn: sqlite3.Connection, now: datetime | None = None) -> tuple[Plan | None, datetime]:
-    """What the next print run would print (as of now), and when that run is."""
+DATE_FILE_SEARCH = 100   # packing search for a whole pickup date on one sheet (may be many prints)
+
+
+def plan_for_date(cfg: Config, conn: sqlite3.Connection, due: str) -> Plan | None:
+    """All queued prints on the loaded paper for this pickup date, on ONE sheet: no split into
+    batches and no maximum length (the admin's «Druckfile für Abholtermin»)."""
+    paper_id = loaded_paper(cfg, conn)
+    if not paper_id:
+        return None
+    rows = conn.execute("SELECT * FROM items WHERE status='queued' AND paper_id=? AND due=?"
+                        " ORDER BY ingested_at, item_id", (paper_id, due)).fetchall()
+    if not rows:
+        return None
+    packing = pack_items(cfg, paper_id, rows, search=DATE_FILE_SEARCH)
+    length = sheet_length(cfg, packing)
+    paper = cfg.paper(paper_id)
+    return Plan(paper_id=paper_id, item_ids=[r["item_id"] for r in rows], packing=packing, length_mm=length,
+                efficiency=packing.item_area / (paper.roll_width_mm * length), should_print=True,
+                reason=f"Abholtermin {date.fromisoformat(due).strftime('%d.%m.%Y')}: alle {len(rows)} Drucke"
+                       " in einem Druckfile", left_over=0)
+
+
+def pending_dates(cfg: Config, conn: sqlite3.Connection) -> list[dict]:
+    """Pickup dates with queued prints: how many on the loaded paper, how many on others."""
+    paper_id = loaded_paper(cfg, conn)
+    rows = conn.execute("SELECT due, SUM(paper_id = ?) AS here, SUM(paper_id != ?) AS other FROM items"
+                        " WHERE status='queued' AND due IS NOT NULL GROUP BY due ORDER BY due",
+                        (paper_id, paper_id)).fetchall()
+    return [{"due": r["due"], "loaded": r["here"] or 0, "other": r["other"] or 0} for r in rows]
+
+
+def simulated_run_time(cfg: Config, conn: sqlite3.Connection, now: datetime | None = None) -> datetime:
+    """When the next scheduled print run is (never in the past)."""
     now = now or datetime.now(timezone.utc)
     # before the very first check the rhythm has not started: that check starts it, the first run follows later
-    run_at = max(next_run_at(cfg, conn) or run_time_after(cfg, now), now)
+    return max(next_run_at(cfg, conn) or run_time_after(cfg, now), now)
+
+
+def preview_plan(cfg: Config, conn: sqlite3.Connection, now: datetime | None = None) -> tuple[Plan | None, datetime]:
+    """What the next print run will print, as if it ran now with today's queue, and when it is.
+
+    Planned exactly as runner.run_once plans it at that time, so the test page's simulated run
+    (run_once with now = this run time) prints the same sheet."""
+    run_at = simulated_run_time(cfg, conn, now)
     following = run_time_after(cfg, run_at) + timedelta(minutes=cfg.triggers.final_check_minutes)
-    return plan(cfg, conn, now, mode="run", next_run=following), run_at
+    return plan(cfg, conn, run_at, mode="run", next_run=following), run_at
 
 
 def paper_change_needed(cfg: Config, conn: sqlite3.Connection, now: datetime | None = None) -> list[dict]:

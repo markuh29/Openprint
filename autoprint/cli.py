@@ -11,7 +11,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from . import cleanup, db, planner, render, runner
+from . import cleanup, db, planner, printers, render, runner
 from .config import load
 
 
@@ -61,6 +61,8 @@ def status_text(cfg, conn) -> str:
     out = []
     paper = planner.loaded_paper(cfg, conn)
     out.append(f"Stand:              {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+    if cfg.model:
+        out.append(f"Drucker:            {cfg.model.name} ({cfg.model.id}, Senden: {cfg.printer.backend})")
     out.append(f"Eingelegtes Papier: {paper or '-'}" + (f" ({cfg.papers[paper].name})" if paper in cfg.papers else ""))
     out.append(f"Letzter Druck:      {db.get_meta(conn, 'last_print_at') or 'noch nie'}")
     out.append(f"Backend:            {cfg.printer.backend}")
@@ -79,6 +81,9 @@ def status_text(cfg, conn) -> str:
         out.append(f"\nSofort drucken angefordert: {', '.join(orders)}")
         out.extend(f"  PAPIER WECHSELN: {w['order_id']} braucht {w['paper_id']}"
                    for w in planner.forced_on_other_paper(cfg, conn, orders))
+    dates = runner.pending_date_requests(cfg)
+    if dates:
+        out.append(f"\nDruckfile für Abholtermin angefordert: {', '.join(dates)} (nächster Lauf druckt)")
     planned = db.get_meta(conn, "print_planned_at")
     if planned:
         out.append(f"\nDruck geplant um {planned}")
@@ -172,10 +177,25 @@ def cmd_set_paper(cfg, conn, args) -> int:
 
 
 def cmd_papers(cfg, conn, args) -> int:
+    print(f"Druckermodell {cfg.model.name}: {cfg.model.folder}")
     for p in cfg.papers.values():
         icc = p.icc if p.icc else "(kein Profil: sRGB)"
         ok = "" if not p.icc or Path(p.icc).is_file() else "  FEHLT!"
         print(f"{p.id:<24} {p.name:<34} {p.roll_width_mm:g} mm  {icc}{ok}")
+    return 0
+
+
+def cmd_printers(args) -> int:
+    """List the printer models (printers/<model>/printer.toml) next to the config and in the repo."""
+    base = Path(args.config).resolve().parent
+    search = [base / "printers", printers.REPO_PRINTERS]
+    for model_id in printers.available(search):
+        try:
+            m = printers.load_model(model_id, search)
+            print(f"{model_id:<20} {m.name:<34} Rolle {m.roll_width_min_mm:g}–{m.roll_width_max_mm:g} mm"
+                  f"  Senden: {', '.join(m.backends)}")
+        except printers.PrinterModelError as exc:
+            print(f"{model_id:<20} FEHLER: {exc}")
     return 0
 
 
@@ -202,14 +222,15 @@ def cmd_mark_printed(cfg, conn, args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="autoprint", description="Automatischer Rollendruck für den Canon PRO-2600")
+    ap = argparse.ArgumentParser(prog="autoprint", description="Automatischer Rollendruck (Druckermodell: siehe config.toml printer_model)")
     ap.add_argument("--config", default="config.toml", help="Pfad zu config.toml")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("run", help="ein Durchlauf: Eingang, Entscheid, Druck (für den Zeitplaner)")
     p.add_argument("--force", action="store_true", help="jetzt drucken, auch ohne Auslöser")
     sub.add_parser("status", help="Warteschlange, nächster Batch, letzte Batches")
     sub.add_parser("preview", help="Layout als PDF/PNG erzeugen, ohne etwas zu ändern")
-    sub.add_parser("papers", help="Papiere aus papers.toml anzeigen")
+    sub.add_parser("papers", help="Papiere des Druckermodells anzeigen")
+    sub.add_parser("printers", help="vorhandene Druckermodelle anzeigen")
     p = sub.add_parser("set-paper", help="eingelegtes Papier setzen")
     p.add_argument("paper")
     p = sub.add_parser("release", help="zurückgestellte Drucke wieder freigeben (item_id oder batch_id)")
@@ -220,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("batch_id")
     args = ap.parse_args(argv)
 
+    if args.cmd == "printers":
+        return cmd_printers(args)
     cfg = load(args.config)
     _setup_logging(cfg)
     conn = db.connect(cfg.paths.db)

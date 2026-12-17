@@ -159,7 +159,7 @@ def upload_icc(cfg: Config, paper_id: str, data: bytes) -> str:
     if paper_id not in cfg.papers:
         raise ShopError("Unbekanntes Papier")
     try:
-        name = colorpipe.check_profile(data)
+        name = colorpipe.check_profile(data, cfg.model.name if cfg.model else "der Drucker")
     except colorpipe.ColorError as exc:
         raise ShopError(str(exc)) from None
     cfg.paths.profiles.mkdir(parents=True, exist_ok=True)
@@ -184,7 +184,7 @@ def set_shop_papers(cfg: Config, data: list) -> list[dict]:
     for d in data:
         pid = d.get("id") if isinstance(d, dict) else None
         if pid not in known:
-            raise ShopError(f"Unbekanntes Papier «{pid}». Neue Papiere zuerst in papers.toml eintragen.")
+            raise ShopError(f"Unbekanntes Papier «{pid}». Neue Papiere zuerst in papers.toml des Druckermodells eintragen.")
         name = str(d.get("name") or "").strip()[:80] or known[pid].name
         prices = {}
         for f in fmts:
@@ -654,7 +654,9 @@ def hand_over(cfg: Config, conn: sqlite3.Connection, order_no: str) -> None:
 
 def _line_status(cfg: Config, pconn: sqlite3.Connection, item_id: str, copies: int) -> tuple[str, str]:
     ids = [item_id] if copies == 1 else [f"{item_id}-k{n}" for n in range(1, copies + 1)]
-    rows = pconn.execute(f"SELECT status FROM items WHERE item_id IN ({','.join('?' * len(ids))})", ids).fetchall()
+    marks = ','.join('?' * len(ids))
+    rows = pconn.execute(f"SELECT status FROM items WHERE item_id IN ({marks}) OR reprint_of IN ({marks})",
+                         ids + ids).fetchall()                 # reprints after a misprint count too
     states = {r["status"] for r in rows}
     if not rows:
         return "received", "Eingegangen"

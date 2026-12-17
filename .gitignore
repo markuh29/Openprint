@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Laufzeitdaten: Bestellungen, Kundenbilder, Druckfiles, Datenbanken. Nie ins Repository.
+data/
+*.sqlite
+*.sqlite-journal
+*.lock
+*.log
+
+# lokale Anpassungen
+config.local.toml
+.DS_Store

@@ -1,5 +1,7 @@
 # One entry per paper. Only one is loaded at a time (`python -m autoprint set-paper <id>`).
-# icc: output profile for this paper on the PRO-2600 (from Canon or the paper maker).
+# Papers for the Canon PRO-2600.
+# icc: output profile for this paper on this printer (from Canon or the paper maker), e.g.
+#      "profiles/CanonProLuster.icc" (relative to this folder). Profiles uploaded in the admin win.
 #      Empty = convert to sRGB (only for testing, or for backend "direct").
 # windows_queue: name of the Windows printer queue preset for this paper (backend "windows").
 

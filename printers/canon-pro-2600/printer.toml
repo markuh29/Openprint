@@ -1,0 +1,25 @@
+# Canon imagePROGRAF PRO-2600: 24-Zoll-Rollendrucker, 12 Pigmenttinten (LUCIA PRO II).
+# Werte mit «prüfen» sind noch nicht am Gerät bestätigt (siehe Checkliste im README).
+
+[printer]
+name = "Canon imagePROGRAF PRO-2600"
+vendor = "Canon"
+roll_width_min_mm = 254          # prüfen: kleinste Rollenbreite laut Datenblatt
+roll_width_max_mm = 610          # 24 Zoll
+color_space = "RGB"              # Treiber und Direktdruck erwarten RGB: Papierprofile müssen RGB-Druckerprofile sein
+backends = ["dryrun", "windows", "direct"]
+direct_format = "pdf"            # Direktdruck: das Gerät nimmt PDF auf Port 9100 an (prüfen)
+notes = """
+windows: Canon-Treiber, pro Papier eine Druckerwarteschlange (windows_queue in papers.toml) mit
+Medientyp, Qualität, Farbkorrektur AUS und automatischem Schnitt; SumatraPDF schickt das PDF.
+direct: kein Treiber nötig (auch vom Raspberry Pi); Medium und Qualität kommen aus den
+Einstellungen am Gerät.
+"""
+
+[layout]
+# Ränder, die dieser Drucker braucht. config.toml [layout] kann sie überschreiben.
+side_margin_mm = 5               # Papierkante bis äusserste Schnittkante (prüfen)
+lead_margin_mm = 15              # Anfang des Bogens bis erste Schnittkante
+trail_margin_mm = 15             # letzte Schnittkante bis Schnitt
+min_length_mm = 200
+max_length_mm = 3000             # eigene Grenze für normale Batches (der Drucker kann längere)

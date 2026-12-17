@@ -1,0 +1,87 @@
+"""Printer models: everything that depends on the printer lives in printers/<model>/.
+
+    printers/<model>/printer.toml   what the printer can do and needs (roll widths, margins,
+                                    colour space of its profiles, ways to send a job)
+    printers/<model>/papers.toml    the papers used on this printer (ICC profile, driver queue)
+    printers/<model>/profiles/      ICC profiles referenced by papers.toml
+
+The rest of autoprint (shop, planning, nesting, colour conversion, PDF) does not know which
+printer it drives. config.toml chooses the model with `printer_model = "<model>"`.
+See printers/README.md for adding a printer.
+"""
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO_PRINTERS = Path(__file__).resolve().parent.parent / "printers"
+
+# send methods the core knows (autoprint/backends.py); a model lists the ones it supports
+KNOWN_BACKENDS = ("dryrun", "windows", "direct")
+# colour spaces the colour pipeline can produce today (sRGB images -> printer profile)
+SUPPORTED_COLOR_SPACES = ("RGB",)
+# printer.toml may set defaults for these [layout] values; config.toml [layout] wins
+LAYOUT_KEYS = ("side_margin_mm", "lead_margin_mm", "trail_margin_mm", "min_length_mm", "max_length_mm")
+
+
+class PrinterModelError(ValueError):
+    pass
+
+
+@dataclass
+class PrinterModel:
+    id: str
+    name: str
+    folder: Path
+    vendor: str = ""
+    roll_width_min_mm: float = 0.0
+    roll_width_max_mm: float = 10_000.0
+    color_space: str = "RGB"             # what its ICC profiles must convert into
+    backends: list = field(default_factory=lambda: ["dryrun"])
+    direct_format: str = ""              # what backend "direct" sends (e.g. "pdf")
+    notes: str = ""
+    layout: dict = field(default_factory=dict)
+
+    @property
+    def papers_file(self) -> Path:
+        return self.folder / "papers.toml"
+
+
+def find_folder(model_id: str, search: list[Path]) -> Path:
+    if not model_id or any(ch in model_id for ch in "/\\.") or model_id.startswith("-"):
+        raise PrinterModelError(f"Ungültiges Druckermodell «{model_id}»")
+    for base in search:
+        folder = base / model_id
+        if (folder / "printer.toml").is_file():
+            return folder
+    known = sorted({p.parent.name for base in search if base.is_dir() for p in base.glob("*/printer.toml")})
+    raise PrinterModelError(f"Druckermodell «{model_id}» nicht gefunden (vorhanden: {', '.join(known) or 'keine'})")
+
+
+def load_model(model_id: str, search: list[Path]) -> PrinterModel:
+    folder = find_folder(model_id, search)
+    raw = tomllib.loads((folder / "printer.toml").read_text(encoding="utf-8"))
+    p = raw.get("printer", {})
+    layout = {k: v for k, v in raw.get("layout", {}).items() if k in LAYOUT_KEYS}
+    unknown = set(raw.get("layout", {})) - set(LAYOUT_KEYS)
+    if unknown:
+        raise PrinterModelError(f"{folder.name}/printer.toml [layout]: unbekannt {', '.join(sorted(unknown))}")
+    model = PrinterModel(id=model_id, folder=folder, layout=layout,
+                         **{k: v for k, v in p.items() if k in PrinterModel.__dataclass_fields__
+                            and k not in ("id", "folder", "layout")})
+    if not model.name:
+        raise PrinterModelError(f"{folder.name}/printer.toml: name fehlt")
+    if model.color_space not in SUPPORTED_COLOR_SPACES:
+        raise PrinterModelError(f"{model.name}: Farbraum {model.color_space} wird noch nicht unterstützt "
+                                f"(möglich: {', '.join(SUPPORTED_COLOR_SPACES)})")
+    bad = [b for b in model.backends if b not in KNOWN_BACKENDS]
+    if bad:
+        raise PrinterModelError(f"{model.name}: unbekannte Sendeart {', '.join(bad)} (bekannt: {', '.join(KNOWN_BACKENDS)})")
+    if "dryrun" not in model.backends:
+        model.backends = ["dryrun", *model.backends]     # testing without printing always works
+    return model
+
+
+def available(search: list[Path]) -> list[str]:
+    return sorted({p.parent.name for base in search if base.is_dir() for p in base.glob("*/printer.toml")})

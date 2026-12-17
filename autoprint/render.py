@@ -7,14 +7,17 @@ the print, the customer (intake field "label"), the pickup date and the size, fo
 """
 from __future__ import annotations
 
+import base64
 import json
+import re
 import shutil
 import sqlite3
+import zlib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from reportlab.lib.units import mm
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
@@ -103,6 +106,68 @@ def _prepare_image(row: sqlite3.Row, rotated: bool, cfg: Config) -> tuple[Image.
 MIN_LABEL_PT = 4.0
 
 
+_PDF_NUM = rb"(-?[\d.]+)"
+_PDF_OPS = re.compile(
+    rb"(?P<img>" + b" ".join([_PDF_NUM] * 6) + rb" cm\s*/\S+ Do)"
+    rb"|(?P<line>n " + b" ".join([_PDF_NUM] * 2) + rb" m " + b" ".join([_PDF_NUM] * 2) + rb" l S)"
+    rb"|(?P<text>1 0 0 1 " + b" ".join([_PDF_NUM] * 2) + rb" Tm \((?P<s>[^ )\\]+))")
+
+
+def layout_from_pdf(pdf_path: Path, item_ids: set[str]) -> dict | None:
+    """Where each print sits, read back from a batch PDF written by render_batch (for batches built
+    before the layout was stored). Per print the PDF has: the picture, the crop marks at the trim
+    corners, then the label starting with the item id. None if the PDF cannot be read."""
+    try:
+        raw = Path(pdf_path).read_bytes()
+    except OSError:
+        return None
+    box = re.search(rb"/MediaBox \[\s*" + b"\s+".join([_PDF_NUM] * 4) + rb"\s*\]", raw)
+    if not box:
+        return None
+    to_mm = 25.4 / 72
+    page_w, page_h = float(box.group(3)) * to_mm, float(box.group(4)) * to_mm
+    items = []
+    for m in re.finditer(rb"\d+ 0 obj\s*<<((?:(?!endobj).)*?)>>\s*stream\r?\n(.*?)endstream", raw, re.S):
+        head, data = m.group(1), m.group(2)
+        if b"/Image" in head:
+            continue
+        try:
+            if b"ASCII85" in head:
+                data = base64.a85decode(data.strip().removesuffix(b"~>"))
+            if b"Flate" in head:
+                data = zlib.decompress(data)
+        except (ValueError, zlib.error):
+            continue
+        xs: list[float] = []
+        ys: list[float] = []
+        picture = None
+        for op in _PDF_OPS.finditer(data):
+            g = op.groups()
+            if op.group("img"):
+                w, _, _, h, x, y = (float(v) for v in g[1:7])
+                picture, xs, ys = (x, y, w, h), [], []
+            elif op.group("line"):
+                x1, y1, x2, y2 = (float(v) for v in g[8:12])
+                if abs(x1 - x2) < 0.01:
+                    xs.append(x1)
+                elif abs(y1 - y2) < 0.01:
+                    ys.append(y1)
+            elif op.group("text"):
+                iid = op.group("s").decode("latin-1")
+                if iid in item_ids and (xs and ys or picture):
+                    if xs and ys:                     # trim box from the crop marks
+                        left, right, bottom, top = min(xs), max(xs), min(ys), max(ys)
+                    else:                             # no marks: the picture itself
+                        x, y, w, h = picture
+                        left, right, bottom, top = x, x + w, y, y + h
+                    items.append({"id": iid, "x": round(left * to_mm, 1), "y": round(page_h - top * to_mm, 1),
+                                  "w": round((right - left) * to_mm, 1), "h": round((top - bottom) * to_mm, 1)})
+                xs, ys, picture = [], [], None
+    if not items:
+        return None
+    return {"page_w": round(page_w, 1), "page_h": round(page_h, 1), "items": items}
+
+
 def label_text(row: sqlite3.Row, rotated: bool) -> str:
     parts = [row["item_id"]]
     if row["label"]:
@@ -110,6 +175,8 @@ def label_text(row: sqlite3.Row, rotated: bool) -> str:
     if row["due"]:
         parts.append(f"Abholung {datetime.strptime(row['due'], '%Y-%m-%d').strftime('%d.%m.')}")
     parts.append(f"{row['width_mm'] / 10:g}×{row['height_mm'] / 10:g} cm" + (" (gedreht)" if rotated else ""))
+    if "reprint_of" in row.keys() and row["reprint_of"]:
+        parts.append("Nachdruck")
     # the PDF uses a standard font (Latin-1): replace what it cannot show
     return " · ".join(parts).encode("cp1252", "replace").decode("cp1252")
 
@@ -147,6 +214,7 @@ def build(cfg: Config, conn: sqlite3.Connection, plan: Plan, batch_id: str) -> B
         """Convert a top-down y (feed direction) to reportlab's bottom-up coordinates."""
         return (page_h - top_mm - height_mm) * mm
 
+    preview_labels: list[tuple[list[int], str]] = []
     rows = {r["item_id"]: r for r in conn.execute(
         f"SELECT * FROM items WHERE item_id IN ({','.join('?' * len(plan.item_ids))})", plan.item_ids)}
 
@@ -200,11 +268,23 @@ def build(cfg: Config, conn: sqlite3.Connection, plan: Plan, batch_id: str) -> B
         preview.paste(thumb, (box[0], box[1]))
         trim = [round(v * pv_scale) for v in (tx, ty, tx + p.w, ty + p.h)]
         pv.rectangle(trim, outline=(220, 0, 0))
-        pv.text((trim[0] + 2, trim[3] + 1), f"{p.id} {row['label'] or ''}", fill=(80, 80, 80))
+        preview_labels.append((trim, f"{p.id} {row['label'] or ''}".strip()))
         img.close()
 
     c.showPage()
     c.save()
+
+    # Preview only: at its low resolution the gap is a few pixels, so the name goes on a small tag
+    # inside the print (in the PDF it is printed in the gap, outside the trim line).
+    font = ImageFont.load_default(size=9)
+    for trim, text in preview_labels:
+        room = trim[2] - trim[0] - 8
+        while text and pv.textlength(text, font=font) > room:
+            text = text[:-2] + "…" if len(text) > 3 else ""
+        if text:
+            box = (trim[0] + 2, trim[3] - 13, trim[0] + 6 + pv.textlength(text, font=font), trim[3] - 2)
+            pv.rectangle(box, fill=(255, 255, 255))
+            pv.text((box[0] + 2, box[1] + 1), text, fill=(40, 40, 40), font=font)
 
     pv.rectangle([0, 0, preview.width - 1, preview.height - 1], outline=(150, 150, 150))
     preview_path = tmp / f"{batch_id}_preview.png"

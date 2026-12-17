@@ -51,7 +51,7 @@ def output_profile(paper: Paper) -> ImageCms.ImageCmsProfile:
 MAX_PROFILE_BYTES = 20 * 1024 * 1024
 
 
-def check_profile(data: bytes) -> str:
+def check_profile(data: bytes, printer_name: str = "der Drucker") -> str:
     """Accept only an RGB printer (output) profile we can convert sRGB into; return its description."""
     if not data or len(data) > MAX_PROFILE_BYTES:
         raise ColorError("Leere oder zu grosse Datei (höchstens 20 MB)")
@@ -62,7 +62,7 @@ def check_profile(data: bytes) -> str:
     info = profile.profile
     if info.xcolor_space.strip() != "RGB":
         raise ColorError(f"Das Profil ist für {info.xcolor_space.strip()}, gebraucht wird ein RGB-Druckerprofil"
-                         " (der Canon-Treiber erwartet RGB)")
+                         f" ({printer_name} erwartet RGB)")
     if info.device_class.strip() != "prtr":
         raise ColorError("Das ist kein Druckerprofil (Ausgabeprofil), sondern z. B. ein Monitor- oder Arbeitsfarbraum")
     try:

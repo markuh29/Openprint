@@ -1,11 +1,12 @@
-"""Ways to hand a finished batch PDF to the printer.
+"""Ways to hand a finished batch PDF to the printer (generic; each printer model lists in
+printers/<model>/printer.toml which of them it supports).
 
 dryrun   prints nothing; the PDF and preview stay in batches/ for checking.
-windows  Canon driver on Windows. One printer queue per paper (same printer added several
+windows  The printer's driver on Windows (tested target: Canon PRO-2600). One printer queue per paper (same printer added several
          times, each with its own defaults: media type, colour correction OFF, quality,
          auto-cut). SumatraPDF sends the PDF to that queue.            -> NOT YET TESTED
-direct   Sends the PDF straight to the printer on port 9100 (the PRO-2600 understands PDF
-         itself; no driver, works from a Raspberry Pi). Media and quality come from the
+direct   Sends the PDF straight to the printer on port 9100, for printers that understand PDF
+         themselves (direct_format = "pdf"; no driver, works from a Raspberry Pi). Media and quality come from the
          printer's own settings.                                          -> NOT YET TESTED
 """
 from __future__ import annotations
@@ -25,6 +26,8 @@ class SendFailed(RuntimeError):
 
 def send(cfg: Config, paper: Paper, pdf: Path) -> str:
     backend = cfg.printer.backend
+    if cfg.model and backend not in cfg.model.backends:
+        raise SendFailed(f"{cfg.model.name} kann nicht per «{backend}» drucken", safe_to_retry=True)
     if backend == "dryrun":
         return f"Testlauf: nicht gedruckt, PDF liegt in {pdf.parent}"
     if backend == "windows":

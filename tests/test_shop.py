@@ -31,7 +31,6 @@ CUSTOMER = {"email": "kunde@example.com", "name": "Test Kunde", "street": "Bahnh
 class ShopApiTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="autoprint-shop-"))
-        shutil.copy(ROOT / "papers.toml", self.dir / "papers.toml")
         text = (ROOT / "config.toml").read_text(encoding="utf-8").replace('local_dir = ""', 'local_dir = "local"')
         (self.dir / "config.toml").write_text(text, encoding="utf-8")
         os.environ["AUTOPRINT_CONFIG"] = str(self.dir / "config.toml")
@@ -112,7 +111,7 @@ class ShopApiTests(unittest.TestCase):
         self.assertEqual(self.get_status(r.json["pdf_url"]), 200)
 
         r = self.app.post("/api/run", json={"force": True})
-        self.assertTrue(r.json["message"].startswith("Batch"), r.json)
+        self.assertIn("Batch ", r.json["message"], r.json)
         view = self.app.get(f"/api/orders/{order_no}?email=KUNDE@example.com").json
         self.assertEqual({l["state"] for l in view["lines"]}, {"printed"})
 
@@ -124,6 +123,78 @@ class ShopApiTests(unittest.TestCase):
         self.assertTrue(view["pickup_info"])
         self.assertEqual(status("picked_up").status_code, 200)
         self.assertEqual(self.app.get(f"/api/orders/{order_no}?token={token}").json["status"], "picked_up")
+
+    def test_simulated_run_prints_the_preview(self):
+        up = self.upload(size=(6000, 4000))
+        sizes = [(100, 150), (130, 180), (150, 200), (200, 300), (300, 400), (100, 150), (130, 180), (300, 450)]
+        lines = [self.line(up, width_mm=w, height_mm=h) for w, h in sizes]
+        late = self.app.get("/api/pickup/dates").json["dates"][-1]
+        r = self.checkout(lines, pickup={"date": late["date"], "window": late["windows"][0]})
+        self.assertEqual(r.status_code, 200, r.json)
+        self.app.post(f"/api/orders/{r.json['order_no']}/pay", json={"token": r.json["token"], "success": True})
+        for _ in range(2):                                    # this run and the one a week later
+            preview = self.app.post("/api/layout", json={}).json["plan"]
+            self.assertGreater(len(preview["forecast"]), 1, preview)   # spread over several runs
+            run = self.app.post("/api/run", json={}).json
+            self.assertIn("Simuliert", run["message"])
+            printed = sorted(i["item_id"] for i in run["items"] if i["status"] == "printed"
+                             and i["batch_id"] in run["pdf_url"])
+            self.assertEqual(printed, sorted(preview["items"]))
+
+    def test_print_file_for_pickup_date(self):
+        up = self.upload(size=(6000, 4000))
+        late = self.app.get("/api/pickup/dates").json["dates"][-1]
+        lines = [self.line(up, width_mm=w, height_mm=h) for w, h in [(100, 150), (300, 400), (130, 180)]]
+        r = self.checkout(lines, pickup={"date": late["date"], "window": late["windows"][0]})
+        self.app.post(f"/api/orders/{r.json['order_no']}/pay", json={"token": r.json["token"], "success": True})
+        self.app.post("/api/layout", json={})                    # takes the order in
+        dates = self.app.get("/api/admin/date-files").json["dates"]
+        self.assertEqual([(d["due"], d["loaded"]) for d in dates], [(late["date"], 3)])
+        pv = self.app.post(f"/api/admin/date-files/{late['date']}/preview", json={}).json
+        self.assertEqual(pv["count"], 3)
+        self.assertEqual(self.get_status(pv["pdf_url"]), 200)
+        self.assertEqual(self.app.post("/api/admin/date-files/kein-datum/preview", json={}).status_code, 400)
+        run = self.app.post(f"/api/admin/date-files/{late['date']}/print", json={}).json
+        self.assertIn("Batch ", run["message"])
+        self.assertEqual({i["status"] for i in run["items"]}, {"printed"})
+        self.assertEqual(self.app.get("/api/admin/date-files").json["dates"], [])
+
+    def test_reprint_after_misprint(self):
+        up = self.upload(size=(6000, 4000))
+        lines = [self.line(up, width_mm=100, height_mm=150), self.line(up, width_mm=130, height_mm=180)]
+        r = self.checkout(lines)
+        order_no, token = r.json["order_no"], r.json["token"]
+        self.app.post(f"/api/orders/{order_no}/pay", json={"token": token, "success": True})
+        bad = f"{order_no}-1"
+        self.assertEqual(self.app.post("/api/admin/reprint", json={"item_ids": [bad]}).status_code, 400)  # not printed
+        self.assertIn("Batch ", self.app.post("/api/run", json={"force": True}).json["message"])
+
+        batch = self.app.get("/api/admin/batches").json[0]
+        self.assertEqual(sorted(p["id"] for p in batch["prints"]), [f"{order_no}-1", f"{order_no}-2"])
+        self.assertEqual(sorted(i["id"] for i in batch["layout"]["items"]), [f"{order_no}-1", f"{order_no}-2"])
+        conn = sqlite3.connect(self.dir / "local" / "autoprint.sqlite")      # a batch from before the layout
+        conn.execute("UPDATE batches SET layout=NULL"); conn.commit(); conn.close()
+        again = self.app.get("/api/admin/batches").json[0]["layout"]
+        self.assertEqual(sorted(i["id"] for i in again["items"]), [f"{order_no}-1", f"{order_no}-2"])
+        self.assertEqual(again["page_h"], batch["layout"]["page_h"])
+        self.assertEqual(self.app.post("/api/admin/reprint", json={"item_ids": []}).status_code, 400)
+        self.assertEqual(self.app.post("/api/admin/reprint", json={"item_ids": ["gibt-es-nicht"]}).status_code, 400)
+
+        r = self.app.post("/api/admin/reprint", json={"item_ids": [bad], "reason": "Streifen"})
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertIn("nächsten Drucklauf", r.json["message"])
+        view = self.app.get(f"/api/orders/{order_no}?token={token}").json
+        self.assertEqual([l["state"] for l in view["lines"]], ["printing", "printed"])   # not done yet
+        prints = {p["id"]: p for p in self.app.get("/api/admin/batches").json[0]["prints"]}
+        self.assertEqual(prints[bad]["reprinted"], [f"{bad}-n1"])
+
+        r = self.app.post("/api/admin/reprint", json={"item_ids": [f"{order_no}-2"], "now": True})
+        self.assertIn("Batch ", r.json["message"], r.json)                 # printed at once, with the first one
+        view = self.app.get(f"/api/orders/{order_no}?token={token}").json
+        self.assertEqual({l["state"] for l in view["lines"]}, {"printed"})
+        newest = self.app.get("/api/admin/batches").json[0]
+        self.assertEqual(sorted(p["id"] for p in newest["prints"]), [f"{bad}-n1", f"{order_no}-2-n1"])
+        self.assertTrue(all(p["reprint"] for p in newest["prints"]))
 
     def test_cancelled_payment_prints_nothing(self):
         up = self.upload()

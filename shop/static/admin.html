@@ -54,19 +54,32 @@
     </div>
 
     <section class="panel">
-      <h2>Druckerei</h2>
+      <h2>Druckerei <span class="muted small" id="printerName"></span></h2>
       <label class="field">Eingelegtes Papier <select id="loadedSel"></select></label>
       <div class="buttons">
         <button type="button" class="btn primary" id="layoutBtn">PDF-Layout bauen</button>
-        <button type="button" class="btn primary" id="runBtn" title="Was der Zeitplaner alle 15 Minuten macht">Zeitplaner-Lauf</button>
+        <button type="button" class="btn primary" id="runBtn" title="Nur im Testmodus: tut so, als wäre jetzt der nächste Drucklauf">Drucklauf simulieren</button>
         <button type="button" class="btn" id="forceBtn" title="Drucken, auch wenn die Ausnutzung noch tief ist">Jetzt drucken</button>
       </div>
       <p class="muted small">«PDF-Layout bauen» zeigt den nächsten Batch, ohne etwas als gedruckt zu markieren.
-        «Zeitplaner-Lauf» macht im Test sofort einen Drucklauf. «Jetzt drucken» druckt den nächsten Batch für das
+        «Drucklauf simulieren» (nur im Testmodus) stellt die Uhr auf den nächsten geplanten
+        Drucklauf und druckt genau den Bogen aus der Vorschau; jeder weitere Klick ist der Lauf eine Woche später. «Jetzt drucken» druckt den nächsten Batch für das
         eingelegte Papier, auch bei schlechter Ausnutzung. Der Drucker-PC sieht die Anforderung beim nächsten kurzen
         Blick in den Steuerordner (alle 15 Minuten), im Testmodus sofort. Einzelne Bestellungen lassen sich in der
         Liste links mit «sofort drucken» vorziehen.</p>
       <p id="requestBox" class="request-box" hidden></p>
+
+      <div class="date-file">
+        <h3>Druckfile für einen Abholtermin</h3>
+        <p class="muted small">Alle offenen Drucke eines Abholtermins (eingelegtes Papier) in einem einzigen
+          Druckfile, nicht in Batches aufgeteilt. «Druckfile erstellen» zeigt es nur; erst «Diesen Druckfile drucken»
+          schickt es an den Drucker-PC und markiert die Drucke als gedruckt.</p>
+        <div class="date-file-row">
+          <select id="dateSel" aria-label="Abholtermin"></select>
+          <button type="button" class="btn" id="dateFileBtn">Druckfile erstellen</button>
+        </div>
+        <div id="dateFileResult" hidden></div>
+      </div>
 
       <details class="plan-settings" id="planSettings">
         <summary>Druckplanung <span class="muted small" id="planSummary"></span></summary>
@@ -127,6 +140,26 @@
     <div id="madeBatches" class="batch-grid"></div>
   </section>
 </main>
+
+<dialog id="reprintDialog" class="reprint-dialog">
+  <h2 id="reprintTitle">Nachdruck</h2>
+  <p class="muted small">Fehlgedruckte Bilder im Bogen anklicken (nochmals klicken hebt die Wahl auf). Sie werden mit dem
+    gleichen Original, Ausschnitt, Rand und Abholtermin nochmals gedruckt und auf dem Bogen als «Nachdruck» beschriftet.</p>
+  <div class="reprint-body">
+    <div class="reprint-sheet" id="reprintSheet"></div>
+    <div class="reprint-side">
+      <strong class="small">Gewählt</strong>
+      <ul id="reprintChosen" class="reprint-chosen"></ul>
+      <label class="field">Grund (optional) <input id="reprintReason" maxlength="200" placeholder="z. B. Streifen, Kopf hat gestreift"></label>
+      <label class="check"><input type="checkbox" id="reprintNow"> Sofort drucken (sonst im nächsten Drucklauf)</label>
+      <p id="reprintMsg" class="small" hidden></p>
+      <div class="buttons">
+        <button type="button" class="btn" id="reprintCancel">Abbrechen</button>
+        <button type="button" class="btn primary" id="reprintGo">Drucke auswählen</button>
+      </div>
+    </div>
+  </div>
+</dialog>
 <script src="/static/common.js"></script>
 <script src="/static/admin.js"></script>
 </body>

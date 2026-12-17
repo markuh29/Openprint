@@ -151,7 +151,6 @@ class DistributeTests(unittest.TestCase):
 class PipelineTestBase(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="autoprint-test-"))
-        shutil.copy(ROOT / "papers.toml", self.dir / "papers.toml")
         config = (ROOT / "config.toml").read_text(encoding="utf-8")
         config = config.replace('local_dir = ""', 'local_dir = "local"')
         self.assertIn('local_dir = "local"', config)
@@ -199,6 +198,68 @@ class PipelineTestBase(unittest.TestCase):
 
     def status(self, item_id):
         return self.conn.execute("SELECT status FROM items WHERE item_id=?", (item_id,)).fetchone()["status"]
+
+
+class PrinterModelTests(PipelineTestBase):
+    def write_config(self, **replace):
+        text = (self.dir / "config.toml").read_text(encoding="utf-8")
+        for old, new in replace.items():
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        (self.dir / "config.toml").write_text(text, encoding="utf-8")
+
+    def test_pro2600_is_the_model(self):
+        self.assertEqual(self.cfg.model.id, "canon-pro-2600")
+        self.assertEqual(self.cfg.layout.side_margin_mm, 5)               # from printer.toml
+        self.assertIn("canon-pro-luster", self.cfg.papers)                 # from the model's papers.toml
+
+    def test_config_overrides_model_layout(self):
+        self.write_config(**{"[layout]\n": "[layout]\nside_margin_mm = 7\n"})
+        self.assertEqual(load(self.dir / "config.toml").layout.side_margin_mm, 7)
+
+    def test_unknown_model_and_backend(self):
+        from autoprint.printers import PrinterModelError
+        self.write_config(**{'printer_model = "canon-pro-2600"': 'printer_model = "gibts-nicht"'})
+        with self.assertRaisesRegex(PrinterModelError, "canon-pro-2600"):  # lists the known ones
+            load(self.dir / "config.toml")
+        self.write_config(**{'printer_model = "gibts-nicht"': 'printer_model = "../etc"'})
+        with self.assertRaises(PrinterModelError):
+            load(self.dir / "config.toml")
+
+    def test_another_printer_next_to_the_config(self):
+        folder = self.dir / "printers" / "test-a3"
+        folder.mkdir(parents=True)
+        (folder / "printer.toml").write_text(
+            '[printer]\nname = "Testdrucker A3+"\nroll_width_max_mm = 330\nbackends = ["direct"]\n'
+            '[layout]\nside_margin_mm = 3\nmax_length_mm = 1000\n', encoding="utf-8")
+        (folder / "papers.toml").write_text(
+            '[papers.matt]\nname = "Matt"\nroll_width_mm = 330\n', encoding="utf-8")
+        self.write_config(**{'printer_model = "canon-pro-2600"': 'printer_model = "test-a3"',
+                             'default_paper = "canon-pro-luster"': 'default_paper = "matt"'})
+        cfg = load(self.dir / "config.toml")
+        self.assertEqual((cfg.model.name, list(cfg.papers)), ("Testdrucker A3+", ["matt"]))
+        self.assertEqual((cfg.layout.side_margin_mm, cfg.layout.max_length_mm), (3, 1000))
+        self.assertEqual(cfg.model.backends, ["dryrun", "direct"])         # dryrun always possible
+        # the planner and the PDF work the same on the other printer
+        self.cfg, conn = cfg, db.connect(cfg.paths.db)
+        self.conn.close()
+        self.conn = conn
+        for _ in range(3):
+            self.add_order(w=100, h=150, paper="matt")
+        intake.run(cfg, conn)
+        plan = planner.plan(cfg, conn, mode="all")
+        self.assertEqual(len(plan.item_ids), 3)
+        self.assertTrue(all(p.x + p.w <= 330 - 6 + 1e-6 for p in plan.packing.placements))
+        self.assertTrue(render.build(cfg, conn, plan, "a3").pdf.is_file())
+        # it cannot print via the Windows driver, and a paper wider than its roll is refused
+        from autoprint.printers import PrinterModelError
+        self.write_config(**{'backend = "dryrun"': 'backend = "windows"'})
+        with self.assertRaisesRegex(PrinterModelError, "windows"):
+            load(self.dir / "config.toml")
+        self.write_config(**{'backend = "windows"': 'backend = "dryrun"'})
+        (folder / "papers.toml").write_text('[papers.matt]\nname = "Matt"\nroll_width_mm = 610\n', encoding="utf-8")
+        with self.assertRaisesRegex(PrinterModelError, "Rollenbreite"):
+            load(self.dir / "config.toml")
 
 
 class IntakeTests(PipelineTestBase):
@@ -405,6 +466,75 @@ class RunnerTests(PipelineTestBase):
         self.assertTrue(any(abs((b - a) - 105) < 1e-6 or abs((b - a) - 155) < 1e-6 for a, b in zip(xs, xs[1:])), xs)
         files = render.build(cfg, self.conn, plan, "gap5")
         self.assertTrue(files.pdf.is_file())
+
+    def test_print_file_for_pickup_date(self):
+        day = (datetime.now(timezone.utc).date() + timedelta(days=30)).isoformat()
+        other_day = (datetime.now(timezone.utc).date() + timedelta(days=40)).isoformat()
+        mine = [self.add_order(w=300, h=400, due=day) for _ in range(8)]
+        later = self.add_order(w=100, h=150, due=other_day)
+        intake.run(self.cfg, self.conn)
+        self.cfg.layout.max_length_mm = 900                      # would need several batches normally
+        plan = planner.plan_for_date(self.cfg, self.conn, day)
+        self.assertEqual(sorted(plan.item_ids), sorted(mine))
+        self.assertGreater(plan.length_mm, 900)                  # one sheet, no split
+        self.assertEqual(planner.pending_dates(self.cfg, self.conn)[0], {"due": day, "loaded": 8, "other": 0})
+
+        runner.request_date_print(self.cfg, day)
+        self.assertEqual(runner.pending_date_requests(self.cfg), [day])
+        message = runner.run_once(self.cfg, self.conn)
+        self.assertIn("Batch ", message)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0], 1)
+        status = dict(self.conn.execute("SELECT item_id, status FROM items").fetchall())
+        self.assertTrue(all(status[i] == "printed" for i in mine))
+        self.assertEqual(status[later], "queued")
+        self.assertEqual(runner.pending_date_requests(self.cfg), [])           # done
+
+    def test_reprint_after_misprint(self):
+        a, b = self.add_order(w=300, h=400), self.add_order(w=300, h=400)
+        self.assertIn("Batch ", runner.run_once(self.cfg, self.conn))
+        batch = self.conn.execute("SELECT * FROM batches").fetchone()
+        layout = json.loads(batch["layout"])                       # where each print sits, for the admin
+        self.assertEqual({it["id"] for it in layout["items"]}, {a, b})
+        self.assertEqual(layout["page_h"], batch["length_mm"])
+        self.assertTrue(all(0 <= it["x"] and it["x"] + it["w"] <= layout["page_w"] for it in layout["items"]))
+        pdf_layout = render.layout_from_pdf(Path(batch["pdf_path"]), {a, b})  # older batches: from the PDF
+        self.assertEqual(pdf_layout["page_h"], layout["page_h"])
+        self.assertEqual(sorted(pdf_layout["items"], key=lambda i: i["id"]),
+                         sorted(({k: (round(v, 1) if k != "id" else v) for k, v in i.items()} for i in layout["items"]),
+                                key=lambda i: i["id"]))
+
+        with self.assertRaises(runner.ReprintError):
+            runner.request_reprint(self.cfg, [])
+        runner.request_reprint(self.cfg, [a], "Streifen")
+        self.assertEqual(runner.pending_reprints(self.cfg)[0]["item_ids"], [a])
+        self.assertEqual(runner.take_reprint_requests(self.cfg, self.conn), [])   # not urgent
+        self.assertEqual(runner.pending_reprints(self.cfg), [])
+        new = self.conn.execute("SELECT * FROM items WHERE reprint_of=?", (a,)).fetchone()
+        orig = self.conn.execute("SELECT * FROM items WHERE item_id=?", (a,)).fetchone()
+        self.assertEqual(new["item_id"], f"{a}-n1")
+        self.assertEqual(new["status"], "queued")
+        for col in ("image_path", "width_mm", "height_mm", "paper_id", "order_id", "due", "label"):
+            self.assertEqual(new[col], orig[col], col)
+        self.assertIn("Streifen", new["note"])
+        self.assertIn("Nachdruck", render.label_text(new, False))
+        self.assertNotIn("Nachdruck", render.label_text(orig, False))
+
+        with self.assertRaises(runner.ReprintError):              # the reprint is not printed yet
+            runner.create_reprint(self.conn, new["item_id"])
+        runner.request_reprint(self.cfg, [b], now=True)          # urgent: the order is printed at once
+        self.assertEqual(runner.take_reprint_requests(self.cfg, self.conn), ["O1"])
+        self.assertIn("Batch ", runner.run_once(self.cfg, self.conn))
+        self.assertEqual(self.status(f"{a}-n1"), "printed")
+        self.assertEqual(self.status(f"{b}-n1"), "printed")
+        self.assertEqual(self.status(a), "printed")              # the original stays as it was
+
+        self.conn.execute("BEGIN")                               # a reprint of a reprint counts on
+        third = runner.create_reprint(self.conn, f"{a}-n1")
+        self.conn.execute("COMMIT")
+        self.assertEqual(third, f"{a}-n2")
+        Path(orig["image_path"]).unlink()                        # cleaned up: no reprint any more
+        with self.assertRaises(runner.ReprintError):
+            runner.create_reprint(self.conn, a)
 
     def test_uploaded_profile_is_used(self):
         from PIL import ImageCms
