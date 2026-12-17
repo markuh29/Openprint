@@ -1,0 +1,253 @@
+"""Load config.toml and papers.toml into simple dataclasses."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+
+@dataclass
+class Paper:
+    id: str
+    name: str
+    roll_width_mm: float
+    icc: str = ""              # path to the printer/paper output profile; "" = no conversion
+    intent: str = "relative"   # "relative" or "perceptual"
+    bpc: bool = True           # black point compensation
+    windows_queue: str = ""    # Windows printer queue preset for this paper (backend "windows")
+    description: str = ""      # shown in the shop
+
+
+@dataclass
+class Layout:
+    side_margin_mm: float = 5.0     # paper edge -> trim edge of the outermost prints
+    lead_margin_mm: float = 15.0    # start of the sheet -> first trim edge
+    trail_margin_mm: float = 15.0   # last trim edge -> cut
+    gutter_mm: float = 8.0          # gap between the trim edges of neighbouring prints
+    bleed_mm: float = 1.0           # image runs this far past the trim line
+    min_length_mm: float = 200.0
+    max_length_mm: float = 3000.0
+    allow_rotation: bool = True
+    render_dpi: int = 300           # images are downsampled to at most this resolution
+    jpeg_quality: int = 95          # 0 = embed lossless (much larger PDFs)
+    min_effective_dpi: int = 150    # below this an item is rejected at intake
+    preview_dpi: int = 20
+    label_pt: float = 6.0
+
+
+@dataclass
+class Triggers:
+    print_interval_days: float = 7.0   # automatic print runs: every this many days, at the check time
+    due_margin_days: float = 2.0       # print at the latest this many days before an item's "due" date
+    maintenance: bool = True           # a print run with nothing to print: print a colour strip (nozzles)
+    # The scheduler may call `run` every 15 minutes (cheap: it only looks into a local folder), but
+    # whether to print is decided only at these local times. [] = at every run.
+    check_times: list = field(default_factory=lambda: ["09:00"])
+    final_check_minutes: float = 30.0  # after deciding to print: wait, take in late orders, then print
+
+
+@dataclass
+class Cleanup:
+    """Days after which files are deleted from the shared folder. 0 = keep forever."""
+    batches_days: int = 30      # batch PDFs/previews of printed batches
+    previews_days: int = 2      # "vorschau_*" layouts from `preview` and the shop
+    originals_days: int = 60    # originals of printed items (no reprint possible afterwards)
+    rejected_days: int = 30
+    uploads_days: int = 7       # shop uploads that never became an order
+
+
+@dataclass
+class Printer:
+    backend: str = "dryrun"           # dryrun | windows | direct
+    default_paper: str = ""
+    host: str = ""                    # for backend "direct"
+    port: int = 9100
+    sumatra_path: str = r"C:\Program Files\SumatraPDF\SumatraPDF.exe"
+
+
+@dataclass
+class Paths:
+    # shared: may live in Google Drive (mirrored folder or rclone-synced folder)
+    inbox: Path
+    store: Path        # originals of accepted orders until they are printed
+    batches: Path      # batch PDFs and previews
+    rejected: Path
+    status: Path       # status.txt, status.json, latest preview: readable from the phone
+    control: Path      # requests to the printer PC from the admin (e.g. "print now", settings)
+    profiles: Path     # ICC profiles uploaded in the admin: <paper id>.icc
+    backup: Path       # copy of the database after every run
+    uploads: Path      # shop prototype: uploaded images before ordering
+    # local: never in a synced folder
+    db: Path
+    lockfile: Path
+    log: Path
+    tmp: Path
+
+
+def default_local_dir() -> Path:
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "autoprint"
+    return Path.home() / ".local" / "share" / "autoprint"
+
+
+@dataclass
+class Config:
+    paths: Paths
+    printer: Printer
+    layout: Layout
+    triggers: Triggers
+    cleanup: Cleanup = field(default_factory=Cleanup)
+    papers: dict[str, Paper] = field(default_factory=dict)
+    raw: dict = field(default_factory=dict)   # the whole config.toml, e.g. for [shop]
+    trigger_overrides: dict = field(default_factory=dict)  # values set in the admin (steuerung/)
+
+    def paper(self, paper_id: str) -> Paper:
+        try:
+            return self.papers[paper_id]
+        except KeyError:
+            raise KeyError(f"Unbekanntes Papier '{paper_id}' (nicht in papers.toml)") from None
+
+
+def load(config_path: str | Path = "config.toml", papers_path: str | Path | None = None) -> Config:
+    config_path = Path(config_path).resolve()
+    base = config_path.parent
+    raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
+
+    p = raw.get("paths", {})
+    shared = base / Path(p.get("shared_dir") or "data")
+    local = base / Path(p["local_dir"]) if p.get("local_dir") else default_local_dir()
+
+    def under(root: Path, key: str, default: str) -> Path:
+        return root / Path(p.get(key, default))  # an absolute value replaces root
+
+    paths = Paths(
+        inbox=under(shared, "inbox", "inbox"),
+        store=under(shared, "store", "store"),
+        batches=under(shared, "batches", "batches"),
+        rejected=under(shared, "rejected", "rejected"),
+        status=under(shared, "status", "status"),
+        control=under(shared, "control", "steuerung"),
+        profiles=under(shared, "profiles", "profile"),
+        backup=under(shared, "backup", "backup"),
+        uploads=under(shared, "uploads", "shop_uploads"),
+        db=under(local, "db", "autoprint.sqlite"),
+        lockfile=under(local, "lockfile", "autoprint.lock"),
+        log=under(local, "log", "autoprint.log"),
+        tmp=under(local, "tmp", "tmp"),
+    )
+
+    papers_path = Path(papers_path) if papers_path else base / raw.get("papers_file", "papers.toml")
+    papers_raw = tomllib.loads(papers_path.read_text(encoding="utf-8")).get("papers", {})
+    papers = {}
+    for pid, pr in papers_raw.items():
+        paper = Paper(id=pid, **pr)
+        if paper.icc and not Path(paper.icc).is_absolute():
+            paper.icc = str(papers_path.parent / paper.icc)
+        uploaded = paths.profiles / f"{pid}.icc"
+        if uploaded.is_file():
+            paper.icc = str(uploaded)          # uploaded in the admin: wins over papers.toml
+        papers[pid] = paper
+
+    known = {f.name for f in fields(Triggers)}
+    raw_triggers = raw.get("triggers", {})
+    for key in sorted(set(raw_triggers) - known):
+        logging.getLogger("autoprint").warning("[triggers] %s gibt es nicht mehr und wird ignoriert", key)
+    triggers = Triggers(**{k: v for k, v in raw_triggers.items() if k in known})
+    layout = Layout(**raw.get("layout", {}))
+    overrides = read_trigger_overrides(paths.control)
+    for key, value in overrides.items():
+        setattr(layout if key in LAYOUT_LIMITS else triggers, key, value)
+
+    return Config(
+        paths=paths,
+        printer=Printer(**raw.get("printer", {})),
+        layout=layout,
+        triggers=triggers,
+        cleanup=Cleanup(**raw.get("cleanup", {})),
+        papers=papers,
+        raw=raw,
+        trigger_overrides=overrides,
+    )
+
+
+# ---------------------------------------------------------------- print planning set in the admin
+# The admin writes steuerung/einstellungen.json into the shared folder; every run reads it, so the
+# print interval can be changed from anywhere. Values outside these limits are ignored.
+
+SETTINGS_FILE = "einstellungen.json"
+TRIGGER_LIMITS = {
+    "print_interval_days": (1, 30, "Druckintervall", "1 bis 30 Tage"),
+    "due_margin_days": (0, 7, "Puffer vor dem Abholtermin", "0 bis 7 Tage"),
+    "final_check_minutes": (0, 240, "Nachfrist vor dem Druck", "0 bis 240 Minuten"),
+}
+# sheet layout, also set in the admin. 4 mm is the least that leaves room for the bleed of both
+# neighbours and a readable label (render.py shrinks crop marks and label to fit the gap).
+LAYOUT_LIMITS = {
+    "gutter_mm": (4, 20, "Zwischenraum zwischen den Drucken", "4 bis 20 mm"),
+}
+TIME = re.compile(r"^([01]?\d|2[0-3]):[0-5]\d$")
+
+
+def check_times_value(value) -> list[str]:
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, list):
+        raise ValueError("Prüfzeiten: z. B. 09:00 oder 09:00, 17:00")
+    out = []
+    for t in value:
+        t = str(t).strip().replace(".", ":")
+        if not t:
+            continue
+        if not TIME.match(t):
+            raise ValueError(f"Prüfzeiten: «{t}» ist keine Uhrzeit wie 09:00")
+        h, m = t.split(":")
+        out.append(f"{int(h):02d}:{m}")
+    if not out:
+        raise ValueError("Prüfzeiten: mindestens eine Uhrzeit angeben")
+    return sorted(set(out))
+
+
+def check_trigger_settings(data: dict) -> dict:
+    """Validate admin input; raises ValueError with a message for the admin."""
+    if not isinstance(data, dict):
+        raise ValueError("Ungültige Einstellungen")
+    clean = {}
+    for key, (low, high, label, text) in {**TRIGGER_LIMITS, **LAYOUT_LIMITS}.items():
+        if key not in data:
+            continue
+        try:
+            value = float(data[key])
+        except (TypeError, ValueError):
+            raise ValueError(f"{label}: bitte eine Zahl angeben") from None
+        if not low <= value <= high:
+            raise ValueError(f"{label}: {text}")
+        clean[key] = value
+    if "maintenance" in data:
+        clean["maintenance"] = bool(data["maintenance"])
+    if "check_times" in data:
+        clean["check_times"] = check_times_value(data["check_times"])
+    return clean
+
+
+def read_trigger_overrides(control: Path) -> dict:
+    path = control / SETTINGS_FILE
+    if not path.is_file():
+        return {}
+    try:
+        return check_trigger_settings(json.loads(path.read_text(encoding="utf-8")))
+    except (ValueError, OSError) as exc:
+        logging.getLogger("autoprint").warning("%s ignoriert: %s", path, exc)
+        return {}
+
+
+def write_trigger_overrides(cfg: Config, data: dict) -> dict:
+    clean = check_trigger_settings(data)
+    cfg.paths.control.mkdir(parents=True, exist_ok=True)
+    tmp = cfg.paths.control / (SETTINGS_FILE + ".tmp")
+    tmp.write_text(json.dumps(clean, indent=2), encoding="utf-8")
+    os.replace(tmp, cfg.paths.control / SETTINGS_FILE)
+    return clean

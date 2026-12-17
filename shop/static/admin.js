@@ -1,0 +1,379 @@
+// Admin: orders + print side. Local prototype without login.
+const PRINT_STATUS = { queued: 'wartet', batched: 'im Batch', printed: 'gedruckt', held: 'zurückgestellt' };
+
+async function loadOrders() {
+  const orders = await api('/api/admin/orders');
+  $('orders').innerHTML = orders.map((o) => {
+    const printed = o.lines.every((l) => ['printed', 'ready', 'picked_up'].includes(l.state));
+    const count = o.lines.reduce((s, l) => s + l.copies, 0);
+    let status = esc(o.status_text), action = '';
+    if (o.status === 'paid' && printed) {
+      status = '<span class="ok-tag">alles gedruckt</span><br><span class="muted">schneiden, verpacken</span>';
+      action = `<button type="button" class="link" data-to="ready" data-no="${o.order_no}">abholbereit melden</button>`;
+    } else if (o.status === 'paid') {
+      status = `${status}<br><span class="muted">${o.lines.filter((l) => ['printed'].includes(l.state)).length} von ${o.lines.length} Positionen gedruckt</span>`;
+      const other = forcedOther.filter((w) => w.order_id === o.order_no).map((w) => w.paper_id);
+      action = orderRequests.includes(o.order_no)
+        ? `<span class="ok-tag small">wird sofort gedruckt</span>${other.length ? `<br><span class="warn small">Papier wechseln: ${other.map(esc).join(', ')}</span>` : ''}
+           <br><button type="button" class="link" data-unforce="${o.order_no}">zurückziehen</button>`
+        : `<button type="button" class="link" data-force="${o.order_no}">sofort drucken</button>`;
+    } else if (o.status === 'ready') {
+      action = `<button type="button" class="link" data-to="picked_up" data-no="${o.order_no}">abgeholt</button>`;
+    }
+    return `<tr>
+      <td><a href="/#/bestellung/${o.order_no}/${o.token}" target="_blank">${esc(o.order_no)}</a></td>
+      <td>${pickupCell(o)}
+        <br><span class="muted small">bestellt ${date(o.created_at)}</span></td>
+      <td>${esc(o.name)}<br><span class="muted">${esc(o.email)}${o.phone ? `<br>${esc(o.phone)}` : ''}</span></td>
+      <td><div class="mini-thumbs">${o.lines.map((l) => `<img src="${l.thumb}" title="${l.copies} × ${sizeText(l)} · ${esc(l.state_text)}" alt="">`).join('')}</div>
+        <span class="muted">${count} Stück</span></td>
+      <td>${money(o.total_cents)}</td>
+      <td>${status}</td>
+      <td>${action}</td>
+    </tr>`;
+  }).join('') || '<tr><td colspan="7" class="muted">Noch keine Bestellungen</td></tr>';
+  for (const b of $('orders').querySelectorAll('[data-force]')) {
+    b.onclick = () => {
+      if (!confirm(`Bestellung ${b.dataset.force} sofort drucken, auch wenn der Bogen schlecht ausgenutzt ist?`)) return;
+      printSide(`/api/admin/orders/${b.dataset.force}/print-now`, {});
+    };
+  }
+  for (const b of $('orders').querySelectorAll('[data-unforce]')) {
+    b.onclick = async () => {
+      await fetch(`/api/admin/orders/${b.dataset.unforce}/print-now`, { method: 'DELETE' });
+      await loadQueue(); loadOrders();
+    };
+  }
+  for (const sel of $('orders').querySelectorAll('.pickup-sel')) {
+    sel.onchange = async () => {
+      const [d, w] = sel.value.split('|');
+      try {
+        await api(`/api/admin/orders/${sel.dataset.no}/pickup`, { pickup: d ? { date: d, window: w } : null });
+        toast(`Termin von ${sel.dataset.no} geändert. Kunde informieren!`);
+      } catch (err) { alert(err.message); }
+      loadOrders(); loadPickup();
+    };
+  }
+  for (const b of $('orders').querySelectorAll('[data-to]')) {
+    b.onclick = async () => {
+      const text = b.dataset.to === 'ready' ? 'als abholbereit melden' : 'als abgeholt markieren';
+      if (!confirm(`Bestellung ${b.dataset.no} ${text}?`)) return;
+      try { await api(`/api/admin/orders/${b.dataset.no}/status`, { status: b.dataset.to }); loadOrders(); }
+      catch (err) { alert(err.message); }
+    };
+  }
+}
+
+let orderRequests = [], forcedOther = [];
+
+async function loadQueue() {
+  const q = await api('/api/queue');
+  orderRequests = q.order_requests || [];
+  forcedOther = q.forced_other_paper || [];
+  if (!$('loadedSel').options.length) {
+    $('loadedSel').innerHTML = q.papers.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  }
+  $('loadedSel').value = q.loaded_paper;
+  $('runBtn').hidden = q.backend !== 'dryrun';
+  const req = q.print_request;
+  $('requestBox').hidden = !req;
+  if (req) {
+    $('requestBox').innerHTML = `<strong>Druck angefordert</strong>${req.requested_at ? ` am ${date(req.requested_at)}` : ''}: Der Drucker-PC druckt beim nächsten Lauf.
+      <button type="button" class="link" id="cancelRequest">zurückziehen</button>`;
+    $('cancelRequest').onclick = async () => { await fetch('/api/print-request', { method: 'DELETE' }); loadQueue(); };
+  }
+  const inbox = q.inbox.map((n) => `<tr><td>${esc(n.replace('.json', ''))}</td><td colspan="4" class="muted">in der Inbox</td><td>Inbox</td></tr>`);
+  const rows = q.items.map((i) => `<tr title="${esc(i.note || '')}">
+    <td>${esc(i.item_id)}</td><td>${cm(i.width_mm)} × ${cm(i.height_mm)}</td>
+    <td>${i.border_mm ? cm(i.border_mm) : '–'}</td><td>${esc(i.paper_id)}</td>
+    <td>${Math.round(i.source_dpi || 0)}</td><td>${PRINT_STATUS[i.status] || esc(i.status)}</td></tr>`);
+  const rejected = q.rejected.map((n) => `<tr><td colspan="6" class="warn">Abgelehnt: ${esc(n.replace('.reason.txt', ''))}</td></tr>`);
+  $('queueBody').innerHTML = rejected.concat(inbox, rows).join('') || '<tr><td colspan="6" class="muted">Keine Drucke</td></tr>';
+}
+
+async function printSide(path, body) {
+  const buttons = document.querySelectorAll('.buttons button');
+  buttons.forEach((b) => (b.disabled = true));
+  $('result').hidden = false;
+  $('decision').className = 'decision';
+  $('decision').textContent = 'Arbeite … (Bilder werden zugeschnitten und ins Papierprofil umgerechnet)';
+  $('stats').innerHTML = $('rejected').innerHTML = $('sorting').innerHTML = '';
+  try {
+    show(await api(path, body));
+  } catch (err) {
+    $('decision').className = 'decision wait';
+    $('decision').textContent = `Fehler: ${err.message}`;
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+    loadQueue();
+    loadOrders();
+    loadBatches();
+  }
+}
+
+let lastPlan = null;
+
+const runDay = (iso) => new Date(iso).toLocaleDateString('de-CH', { weekday: 'short', day: 'numeric', month: 'numeric', year: 'numeric' });
+const metres = (mm) => `${(mm / 1000).toLocaleString('de-CH', { maximumFractionDigits: 2 })} m`;
+
+function batchCard({ title, sub, status, url, pdf, note }) {
+  return `<figure class="batch-card${status ? ' st-' + status : ''}">
+      ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener" class="batch-img"><img src="${esc(url)}?t=${Date.now()}" alt="${esc(title)}" loading="lazy"></a>`
+            : '<div class="batch-img empty">kein Bild mehr</div>'}
+      <figcaption><strong>${esc(title)}</strong><span>${sub}</span>${note ? `<span class="muted">${note}</span>` : ''}
+        ${pdf ? `<a href="${esc(pdf)}" target="_blank" rel="noopener">PDF öffnen</a>` : ''}</figcaption>
+    </figure>`;
+}
+
+function showPlanned(p) {
+  const runs = (p && p.forecast) || [];
+  $('plannedBatches').innerHTML = runs.map((f, i) => f.count ? batchCard({
+    title: runDay(f.at) + (i ? '' : ' · dieser Lauf'),
+    sub: `${f.count} Drucke · ${Math.round(f.efficiency * 100)} % · ${metres(f.length_mm || 0)}`,
+    url: f.preview_url, pdf: f.pdf_url,
+    note: f.left_over ? `+ ${f.left_over} im zweiten Batch` : '',
+  }) : batchCard({ title: runDay(f.at), sub: 'nichts geplant: Düsenpflege-Farbstreifen' })).join('')
+    || '<p class="muted small">Nichts geplant.</p>';
+}
+
+async function loadBatches() {
+  const list = await api('/api/admin/batches');
+  $('madeBatches').innerHTML = list.map((b) => batchCard({
+    title: `${date(b.created_at)} · ${b.status_text}`,
+    status: b.status,
+    sub: b.items ? `${b.items} Drucke · ${Math.round((b.efficiency || 0) * 100)} % · ${metres(b.length_mm)} · ${esc(b.paper)}`
+                 : `Düsenpflege · ${metres(b.length_mm)} · ${esc(b.paper)}`,
+    note: esc([b.orders.length ? 'Bestellungen ' + b.orders.join(', ') : '', b.reason || '', b.error || ''].filter(Boolean).join(' · ')),
+    url: b.preview_url, pdf: b.pdf_url,
+  })).join('') || '<p class="muted small">Noch keine Batches.</p>';
+}
+
+function show(r) {
+  const p = r.plan;
+  lastPlan = p || null;
+  if (p) {
+    $('stats').innerHTML = [
+      ['Drucke', p.items.length],
+      ['Rollenlänge', `${(p.length_mm / 1000).toLocaleString('de-CH', { maximumFractionDigits: 2 })} m`],
+      ['Ausnutzung', `${Math.round(p.efficiency * 100)} %`],
+      ['Aufgehoben', p.deferred || 0],
+    ].map(([k, v]) => `<div><span>${k}</span><strong>${v}</strong></div>`).join('');
+    $('decision').className = 'decision wait';
+    $('decision').textContent = `Nächster Drucklauf ${date(p.run_at)}: ${p.reason}`;
+    showPlanned(p);
+    if ((p.forecast || []).length > 1) {
+      $('decision').insertAdjacentHTML('beforeend', `<table class="forecast"><thead><tr><th>Drucklauf</th><th>Drucke</th><th>Ausnutzung</th></tr></thead><tbody>${
+        p.forecast.map((f, i) => `<tr class="${i ? '' : 'now'}"><td>${new Date(f.at).toLocaleDateString('de-CH', { weekday: 'short', day: 'numeric', month: 'numeric', year: 'numeric' })}${i ? '' : ' (dieser)'}</td>
+          <td title="${esc(f.items.join(', '))}">${f.count || '– (Farbstreifen)'}</td><td>${f.count ? Math.round(f.efficiency * 100) + ' %' : ''}</td></tr>`).join('')
+      }</tbody></table><span class="muted small">Vorschau: Bei jedem Drucklauf wird mit den neuen Bestellungen neu verteilt.
+        <a href="#batchPanel">Alle geplanten Bögen ansehen</a></span>`);
+    }
+  } else if (r.message) {
+    $('decision').className = `decision ${r.message.startsWith('Batch') ? 'go' : 'wait'}`;
+    $('decision').textContent = r.message;
+  } else {
+    $('decision').className = 'decision wait';
+    const other = (r.waiting_other_paper || []).map((w) => `${w.n} Druck(e) warten auf ${w.paper_id}`).join(', ');
+    $('decision').textContent = 'Nichts in der Warteschlange für das eingelegte Papier.' + (other ? ` ${other}.` : '');
+  }
+  $('rejected').innerHTML = (r.paper_change || []).map((x) => `<li class="warn"><strong>Papier wechseln:</strong> ${esc(x.paper_id)} wird für die Abholung am ${shortDay(x.due)} gebraucht</li>`).join('')
+    + (r.rejected || []).map((x) => `<li>Abgelehnt ${esc(x.file)}: ${esc(x.reason)}</li>`).join('');
+  $('sorting').innerHTML = (r.sorting || []).map((s) => `<div>
+      <strong>${esc(s.order_id)}</strong>: ${s.items.map(esc).join(', ')}
+      ${s.complete ? '<span class="ok-tag">· danach komplett</span>' : `<span class="muted">· fehlt noch: ${s.missing.map(esc).join(', ')}</span>`}
+    </div>`).join('') || '<span class="muted">–</span>';
+  if (r.preview_url) {
+    $('sheet').src = `${r.preview_url}?t=${Date.now()}`;
+    $('sheetWrap').hidden = false;
+    $('pdfLink').href = r.pdf_url;
+    $('pdfLink').hidden = false;
+  } else {
+    $('sheetWrap').hidden = true;
+    $('pdfLink').hidden = true;
+  }
+}
+
+// ---------- pickup days ----------
+let pickup = { days: [], bookable: [], bookings: {}, lead_days: 7 };
+const shortDay = (d) => new Date(d + 'T00:00').toLocaleDateString('de-CH', { weekday: 'short', day: 'numeric', month: 'numeric', year: '2-digit' });
+
+function dayRow(d = { date: '', windows: [], note: '' }) {
+  const row = document.createElement('div');
+  row.className = 'day-row';
+  const booked = pickup.bookings[d.date] || 0;
+  const state = !d.date ? '' : !pickup.bookable.includes(d.date)
+    ? '<span class="muted">nicht mehr wählbar (Vorlaufzeit)</span>' : '<span class="ok-tag">wählbar</span>';
+  row.innerHTML = `<input type="date" data-k="date" value="${esc(d.date)}" aria-label="Datum">
+    <input data-k="windows" value="${esc(d.windows.join(', '))}" placeholder="10:00-14:00" aria-label="Zeitfenster">
+    <input data-k="note" value="${esc(d.note || '')}" placeholder="Notiz (nur intern)" aria-label="Notiz">
+    <span class="small state">${state}${booked ? ` · <strong>${booked} Bestellung${booked > 1 ? 'en' : ''}</strong>` : ''}</span>
+    <button type="button" class="link" aria-label="Termin entfernen">entfernen</button>`;
+  row.querySelector('button').onclick = () => {
+    if (booked && !confirm(`Für diesen Tag gibt es ${booked} Bestellung(en). Trotzdem entfernen?\nSie behalten ihren Termin, bis du sie in der Liste oben verschiebst.`)) return;
+    row.remove();
+  };
+  $('pickupDays').append(row);
+  return row;
+}
+
+function showPickup(p) {
+  pickup = p;
+  $('pickupDays').innerHTML = '';
+  p.days.forEach(dayRow);
+  if (!p.days.length) dayRow({ date: '', windows: ['10:00-14:00'], note: '' });
+  $('leadDays').value = p.lead_days;
+  $('pickupPreview').innerHTML = p.bookable.length
+    ? 'Kunden sehen zurzeit: ' + p.bookable.map(shortDay).join(', ')
+    : '<span class="warn">Kunden können zurzeit keinen Termin wählen. Bestellungen kommen mit «Termin folgt» herein.</span>';
+}
+
+async function loadPickup() { showPickup(await api('/api/admin/pickup')); }
+
+$('addDay').onclick = () => {
+  const rows = [...$('pickupDays').children];
+  const last = rows.at(-1);
+  const windows = last ? last.querySelector('[data-k=windows]').value.split(',') : ['10:00-14:00'];
+  dayRow({ date: '', windows: windows.map((w) => w.trim()), note: '' }).querySelector('input').focus();
+};
+$('savePickup').onclick = async () => {
+  const days = [...$('pickupDays').children].map((row) => Object.fromEntries(
+    [...row.querySelectorAll('input')].map((i) => [i.dataset.k, i.value])))
+    .filter((d) => d.date || d.note);
+  const msg = $('pickupMsg');
+  try {
+    showPickup(await api('/api/admin/pickup', { days, lead_days: $('leadDays').value }));
+    msg.className = 'small q-good'; msg.textContent = 'Gespeichert.';
+    loadOrders();
+  } catch (err) {
+    msg.className = 'small warn'; msg.textContent = err.message;
+  }
+  msg.hidden = false;
+};
+
+function pickupCell(o) {
+  const current = o.pickup_date ? `${o.pickup_date}|${o.pickup_window}` : '';
+  if (!['paid', 'ready', 'pending'].includes(o.status)) {
+    return o.pickup_date ? `${shortDay(o.pickup_date)}<br><span class="muted">${esc(o.pickup_window || '')}</span>` : '–';
+  }
+  const optDay = (d) => new Date(d + 'T00:00').toLocaleDateString('de-CH', { weekday: 'short', day: 'numeric', month: 'numeric' });
+  const opts = pickup.days.flatMap((d) => d.windows.map((w) => [`${d.date}|${w}`, `${optDay(d.date)} ${w}`]));
+  const gone = current && !opts.some(([v]) => v === current);
+  if (gone) opts.unshift([current, `${optDay(o.pickup_date)} ${o.pickup_window} (gestrichen)`]);
+  return `<select class="pickup-sel${gone ? ' bad' : ''}${current ? '' : ' open'}" data-no="${o.order_no}" aria-label="Abholtermin">
+      <option value="">Termin folgt</option>
+      ${opts.map(([v, t]) => `<option value="${esc(v)}" ${v === current ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+    </select>${gone ? '<br><span class="warn small">Termin gestrichen, bitte verschieben</span>' : ''}${current ? '' : '<br><span class="warn small">Termin vereinbaren</span>'}`;
+}
+
+// ---------- papers in the shop ----------
+function showPapers({ papers, points, sizes }) {
+  $('paperList').innerHTML = papers.map((p) => `
+    <div class="paper-row" data-id="${esc(p.id)}">
+      <label class="check"><input type="checkbox" data-k="active" ${p.active ? 'checked' : ''}> im Shop</label>
+      <input data-k="name" value="${esc(p.name)}" aria-label="Name">
+      <textarea data-k="description" rows="2" aria-label="Beschreibung">${esc(p.description || '')}</textarea>
+      <div class="format-prices"><span class="small">Kalkulation</span>${points.map((f) => `
+        <label><span>${esc(f.name)}</span><input type="number" min="0.1" step="0.5" data-f="${esc(f.id)}" value="${p.prices[f.id] ?? ''}" aria-label="Preis ${esc(f.name)} in CHF"></label>`).join('')}
+        <span class="muted small">CHF</span></div>
+      <p class="sale-prices small">${p.sale_cents
+        ? '<span class="muted">Ergibt im Shop:</span> ' + sizes.map((s, i) => `${cm(s[0])}×${cm(s[1])}&nbsp;<strong>${money(p.sale_cents[i])}</strong>`).join(' · ')
+        : '<span class="warn small">Preise unvollständig</span>'}</p>
+      <div class="icc-row small">
+        <span>ICC-Profil: ${p.icc
+          ? `<strong>${esc(p.icc.name)}</strong> <span class="muted">(${p.icc.source === 'upload' ? 'hochgeladen' : 'aus papers.toml'}, ${esc(p.icc.file)})</span>`
+          : '<span class="warn small">keines, es wird sRGB gedruckt</span>'}</span>
+        <label class="link">${p.icc ? 'ersetzen' : 'hochladen'}<input type="file" accept=".icc,.icm" data-icc="${esc(p.id)}" hidden></label>
+        ${p.icc && p.icc.source === 'upload' ? `<button type="button" class="link" data-icc-remove="${esc(p.id)}">entfernen</button>` : ''}
+      </div>
+      <span class="muted small">${esc(p.id)} · Rolle ${p.roll_width_mm} mm</span>
+    </div>`).join('');
+  for (const input of $('paperList').querySelectorAll('[data-icc]')) {
+    input.onchange = async () => {
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      const msg = $('paperMsg');
+      const r = await fetch(`/api/admin/papers/${input.dataset.icc}/icc`, { method: 'POST', body: fd });
+      const data = await r.json();
+      msg.hidden = false;
+      if (!r.ok) { msg.className = 'small warn'; msg.textContent = data.error; return; }
+      showPapers(data);
+      msg.className = 'small q-good';
+      msg.textContent = `Profil «${data.name}» gespeichert. Der Drucker-PC rechnet ab dem nächsten Lauf damit um.`;
+    };
+  }
+  for (const b of $('paperList').querySelectorAll('[data-icc-remove]')) {
+    b.onclick = async () => {
+      if (!confirm('Hochgeladenes Profil entfernen? Dann gilt wieder papers.toml oder sRGB.')) return;
+      const r = await fetch(`/api/admin/papers/${b.dataset.iccRemove}/icc`, { method: 'DELETE' });
+      showPapers(await r.json());
+    };
+  }
+}
+
+async function loadPapers() { showPapers(await api('/api/admin/papers')); }
+
+$('savePapers').onclick = async () => {
+  const papers = [...$('paperList').children].map((row) => {
+    const get = (k) => row.querySelector(`[data-k=${k}]`);
+    const prices = Object.fromEntries([...row.querySelectorAll('[data-f]')].map((i) => [i.dataset.f, i.value]));
+    return { id: row.dataset.id, active: get('active').checked, name: get('name').value,
+      prices, description: get('description').value };
+  });
+  const msg = $('paperMsg');
+  try {
+    showPapers(await api('/api/admin/papers', { papers }));
+    msg.className = 'small q-good'; msg.textContent = 'Gespeichert. Der Shop zeigt die Änderung beim nächsten Laden.';
+  } catch (err) {
+    msg.className = 'small warn'; msg.textContent = err.message;
+  }
+  msg.hidden = false;
+};
+
+// ---------- print planning ----------
+function showPlan(s) {
+  const v = s.values;
+  $('psInterval').value = v.print_interval_days;
+  $('psTimes').value = (v.check_times || []).join(', ');
+  $('psFinal').value = v.final_check_minutes;
+  $('psDue').value = v.due_margin_days;
+  $('psMaint').checked = v.maintenance;
+  $('psGutter').value = v.gutter_mm;
+  $('psGutterDefault').textContent = s.defaults.gutter_mm;
+  $('planSummary').textContent = `· alle ${v.print_interval_days} Tage um ${(v.check_times || [])[0] || '–'} · ${v.gutter_mm} mm Zwischenraum`
+    + (s.next_run_at ? ` · nächster Drucklauf ${date(s.next_run_at)}` : ' · Rhythmus startet mit der ersten Prüfung')
+    + (s.planned_at ? ` · Druck geplant ${date(s.planned_at)}` : '');
+}
+
+async function loadPlan() { showPlan(await api('/api/admin/print-settings')); }
+
+$('savePlan').onclick = async () => {
+  const msg = $('planMsg');
+  try {
+    showPlan(await api('/api/admin/print-settings', {
+      print_interval_days: $('psInterval').value, check_times: $('psTimes').value,
+      final_check_minutes: $('psFinal').value, due_margin_days: $('psDue').value, maintenance: $('psMaint').checked,
+      gutter_mm: $('psGutter').value,
+    }));
+    msg.className = 'small q-good'; msg.textContent = 'Gespeichert. Gilt ab dem nächsten Lauf des Drucker-PCs.';
+  } catch (err) {
+    msg.className = 'small warn'; msg.textContent = err.message;
+  }
+  msg.hidden = false;
+};
+
+$('loadedSel').onchange = async (e) => { await api('/api/loaded-paper', { paper: e.target.value }); loadQueue(); };
+$('layoutBtn').onclick = () => printSide('/api/layout', {});
+$('runBtn').onclick = () => printSide('/api/run', { force: false });
+$('forceBtn').onclick = () => {
+  const p = lastPlan;
+  const detail = p
+    ? `\n\n${p.items.length} Drucke, ${(p.length_mm / 1000).toLocaleString('de-CH', { maximumFractionDigits: 2 })} m Papier, Ausnutzung ${Math.round(p.efficiency * 100)} %.`
+    : '\n\nTipp: Mit «PDF-Layout bauen» siehst du vorher, was auf den Bogen kommt.';
+  if (!confirm(`Jetzt drucken, auch wenn die Ausnutzung noch tief ist?${detail}`)) return;
+  printSide('/api/print-request', {});
+};
+$('reload').onclick = () => { loadOrders(); loadQueue(); loadBatches(); };
+Promise.all([loadPickup(), loadQueue()]).then(loadOrders);
+loadPapers();
+loadPlan();
+loadBatches();

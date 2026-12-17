@@ -1,0 +1,228 @@
+"""Command line: python -m autoprint <command>"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import shutil
+import sqlite3
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from . import cleanup, db, planner, render, runner
+from .config import load
+
+
+def _setup_logging(cfg) -> None:
+    cfg.paths.log.parent.mkdir(parents=True, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
+    root = logging.getLogger("autoprint")
+    root.setLevel(logging.INFO)
+    for handler in (logging.StreamHandler(sys.stdout),
+                    logging.FileHandler(cfg.paths.log, encoding="utf-8")):
+        handler.setFormatter(fmt)
+        root.addHandler(handler)
+
+
+def _next_run_lines(cfg, conn) -> list[str]:
+    """The planned runs. Planning takes a few seconds, so the result is kept until the queue, the
+    paper, the settings or the run date change (status.txt is written after every short tick)."""
+    queue = conn.execute("SELECT item_id, paper_id, width_mm, height_mm, due FROM items"
+                         " WHERE status='queued' ORDER BY item_id").fetchall()
+    key = hashlib.sha256(json.dumps([
+        [list(r) for r in queue], planner.loaded_paper(cfg, conn), db.get_meta(conn, "last_run_at"),
+        sorted(vars(cfg.triggers).items()), cfg.layout.gutter_mm, datetime.now().strftime("%Y-%m-%d"),
+    ], default=str).encode()).hexdigest()
+    cached = db.get_meta(conn, "status_plan")
+    if cached:
+        data = json.loads(cached)
+        if data.get("key") == key:
+            return data["lines"]
+
+    plan, run_at = planner.preview_plan(cfg, conn)
+    lines = [f"\nNächster Drucklauf: {run_at.astimezone().strftime('%Y-%m-%d %H:%M')}"]
+    if plan:
+        lines.append(f"  {len(plan.item_ids)} Drucke, {plan.length_mm:.0f} mm, Ausnutzung {plan.efficiency:.0%}")
+        lines.append(f"  {plan.reason}")
+        for f in (plan.forecast or [])[1:]:
+            when = datetime.fromisoformat(f["at"]).astimezone().strftime("%Y-%m-%d")
+            lines.append(f"  danach {when}: {len(f['items'])} Drucke"
+                         + (f", Ausnutzung {f['efficiency']:.0%}" if f["items"] else " (Farbstreifen)"))
+    else:
+        lines.append("  nichts für das eingelegte Papier"
+                     + (" (Düsenpflege-Streifen)" if cfg.triggers.maintenance else ""))
+    db.set_meta(conn, "status_plan", json.dumps({"key": key, "lines": lines}))
+    return lines
+
+
+def status_text(cfg, conn) -> str:
+    out = []
+    paper = planner.loaded_paper(cfg, conn)
+    out.append(f"Stand:              {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+    out.append(f"Eingelegtes Papier: {paper or '-'}" + (f" ({cfg.papers[paper].name})" if paper in cfg.papers else ""))
+    out.append(f"Letzter Druck:      {db.get_meta(conn, 'last_print_at') or 'noch nie'}")
+    out.append(f"Backend:            {cfg.printer.backend}")
+    out.append("\nDrucke nach Status:")
+    for r in conn.execute("SELECT status, paper_id, COUNT(*) n FROM items GROUP BY status, paper_id ORDER BY status"):
+        out.append(f"  {r['status']:<8} {r['paper_id']:<24} {r['n']}")
+    held = conn.execute("SELECT item_id, note FROM items WHERE status='held'").fetchall()
+    if held:
+        out.append("\nZurückgestellt (braucht dich):")
+        out.extend(f"  {r['item_id']}: {r['note']}" for r in held)
+    request = runner.pending_request(cfg)
+    if request:
+        out.append(f"\nDruckanforderung offen seit {request.get('requested_at') or '?'}: nächster Lauf druckt.")
+    orders = runner.pending_order_requests(cfg)
+    if orders:
+        out.append(f"\nSofort drucken angefordert: {', '.join(orders)}")
+        out.extend(f"  PAPIER WECHSELN: {w['order_id']} braucht {w['paper_id']}"
+                   for w in planner.forced_on_other_paper(cfg, conn, orders))
+    planned = db.get_meta(conn, "print_planned_at")
+    if planned:
+        out.append(f"\nDruck geplant um {planned}")
+    t = cfg.triggers
+    out.append(f"\nDrucklauf alle {t.print_interval_days:g} Tage · Prüfzeit {', '.join(t.check_times) or 'jeder Lauf'}"
+               f" · Nachfrist {t.final_check_minutes:g} Min. · Puffer {t.due_margin_days:g} Tage"
+               f" · Düsenpflege {'an' if t.maintenance else 'aus'}"
+               + (" (im Admin geändert)" if cfg.trigger_overrides else ""))
+    change = planner.paper_change_needed(cfg, conn)
+    if change:
+        out.append("\nPAPIER WECHSELN (Abholtermin naht):")
+        out.extend(f"  {c['paper_id']} für Abholung am {c['due']}" for c in change)
+    out.extend(_next_run_lines(cfg, conn))
+    out.append("\nLetzte Batches:")
+    for b in conn.execute("SELECT * FROM batches ORDER BY created_at DESC LIMIT 5"):
+        out.append(f"  {b['batch_id']:<40} {b['status']:<10} {b['efficiency'] or 0:.0%}  {b['error'] or ''}")
+    return "\n".join(out)
+
+
+def publish_status(cfg, conn, last_message: str) -> None:
+    """Write status.txt + latest preview into the shared folder and back up the database."""
+    status_dir = cfg.paths.status
+    status_dir.mkdir(parents=True, exist_ok=True)
+    text = status_text(cfg, conn) + f"\n\nLetzter Lauf: {last_message}\n"
+    tmp = cfg.paths.tmp / "status.txt"
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    tmp.write_text(text, encoding="utf-8")
+    shutil.move(str(tmp), status_dir / "status.txt")
+    last = conn.execute("SELECT preview_path FROM batches WHERE preview_path IS NOT NULL"
+                        " ORDER BY created_at DESC LIMIT 1").fetchone()
+    if last and Path(last[0]).is_file():
+        shutil.copy2(last[0], status_dir / "letzter_batch.png")
+
+    cfg.paths.backup.mkdir(parents=True, exist_ok=True)
+    backup_tmp = cfg.paths.tmp / "autoprint-backup.sqlite"
+    backup_tmp.unlink(missing_ok=True)
+    with sqlite3.connect(backup_tmp) as dest:
+        conn.backup(dest)
+    dest.close()
+    shutil.move(str(backup_tmp), cfg.paths.backup / "autoprint-backup.sqlite")
+
+
+def cmd_run(cfg, conn, args) -> int:
+    try:
+        with runner.lock(cfg):
+            message = runner.run_once(cfg, conn, force=args.force)
+            print(message)
+            try:
+                cleanup.run(cfg, conn)
+            except OSError as exc:  # a locked file on Drive must not stop printing
+                logging.getLogger("autoprint").warning("Aufräumen unvollständig: %s", exc)
+            publish_status(cfg, conn, message)
+    except runner.Locked as exc:
+        print(exc)
+    return 0
+
+
+def cmd_cleanup(cfg, conn, args) -> int:
+    removed = cleanup.run(cfg, conn, dry=args.dry_run)
+    print(f"{len(removed)} {'würden gelöscht' if args.dry_run else 'gelöscht'}.")
+    return 0
+
+
+def cmd_status(cfg, conn, args) -> int:
+    print(status_text(cfg, conn))
+    return 0
+
+
+def cmd_preview(cfg, conn, args) -> int:
+    """Lay out the current queue without changing anything, to look at the result."""
+    from . import intake
+    intake.run(cfg, conn)
+    plan, run_at = planner.preview_plan(cfg, conn)
+    if not plan:
+        print("Nichts in der Warteschlange für das eingelegte Papier.")
+        return 0
+    print(f"Nächster Drucklauf: {run_at.astimezone().strftime('%Y-%m-%d %H:%M')}")
+    files = render.build(cfg, conn, plan, "vorschau_" + datetime.now().strftime("%Y%m%d-%H%M%S"))
+    print(f"{len(plan.item_ids)} Drucke, {plan.length_mm:.0f} mm, Ausnutzung {plan.efficiency:.0%},"
+          f" Anordnung {plan.packing.strategy}")
+    print(plan.reason)
+    print(f"PDF:      {files.pdf}\nVorschau: {files.preview}")
+    return 0
+
+
+def cmd_set_paper(cfg, conn, args) -> int:
+    cfg.paper(args.paper)
+    db.set_meta(conn, "loaded_paper", args.paper)
+    print(f"Eingelegtes Papier: {args.paper} ({cfg.papers[args.paper].name})")
+    return 0
+
+
+def cmd_papers(cfg, conn, args) -> int:
+    for p in cfg.papers.values():
+        icc = p.icc if p.icc else "(kein Profil: sRGB)"
+        ok = "" if not p.icc or Path(p.icc).is_file() else "  FEHLT!"
+        print(f"{p.id:<24} {p.name:<34} {p.roll_width_mm:g} mm  {icc}{ok}")
+    return 0
+
+
+def cmd_release(cfg, conn, args) -> int:
+    """Put held items (one item or a whole batch) back into the queue."""
+    conn.execute("BEGIN")
+    n = conn.execute("UPDATE items SET status='queued', batch_id=NULL, note=NULL"
+                     " WHERE status='held' AND (item_id=? OR batch_id=?)", (args.id, args.id)).rowcount
+    conn.execute("UPDATE batches SET status='failed' WHERE batch_id=? AND status='unknown'", (args.id,))
+    conn.execute("COMMIT")
+    print(f"{n} Druck(e) wieder in der Warteschlange.")
+    return 0
+
+
+def cmd_mark_printed(cfg, conn, args) -> int:
+    """Confirm that an 'unknown' batch did come out of the printer."""
+    row = conn.execute("SELECT status FROM batches WHERE batch_id=?", (args.batch_id,)).fetchone()
+    if not row:
+        print("Batch nicht gefunden.")
+        return 1
+    runner.mark_printed(conn, args.batch_id)
+    print(f"Batch {args.batch_id} als gedruckt markiert.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="autoprint", description="Automatischer Rollendruck für den Canon PRO-2600")
+    ap.add_argument("--config", default="config.toml", help="Pfad zu config.toml")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("run", help="ein Durchlauf: Eingang, Entscheid, Druck (für den Zeitplaner)")
+    p.add_argument("--force", action="store_true", help="jetzt drucken, auch ohne Auslöser")
+    sub.add_parser("status", help="Warteschlange, nächster Batch, letzte Batches")
+    sub.add_parser("preview", help="Layout als PDF/PNG erzeugen, ohne etwas zu ändern")
+    sub.add_parser("papers", help="Papiere aus papers.toml anzeigen")
+    p = sub.add_parser("set-paper", help="eingelegtes Papier setzen")
+    p.add_argument("paper")
+    p = sub.add_parser("release", help="zurückgestellte Drucke wieder freigeben (item_id oder batch_id)")
+    p.add_argument("id")
+    p = sub.add_parser("cleanup", help="alte Dateien im geteilten Ordner löschen (läuft auch bei jedem run)")
+    p.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts löschen")
+    p = sub.add_parser("mark-printed", help="Batch mit unklarem Status als gedruckt bestätigen")
+    p.add_argument("batch_id")
+    args = ap.parse_args(argv)
+
+    cfg = load(args.config)
+    _setup_logging(cfg)
+    conn = db.connect(cfg.paths.db)
+    handler = {"run": cmd_run, "status": cmd_status, "preview": cmd_preview, "papers": cmd_papers,
+               "set-paper": cmd_set_paper, "cleanup": cmd_cleanup, "release": cmd_release, "mark-printed": cmd_mark_printed}[args.cmd]
+    return handler(cfg, conn, args)

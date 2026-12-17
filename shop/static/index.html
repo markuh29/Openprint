@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fotokommission · Fine-Art-Drucke</title>
+  <link rel="icon" href="/static/favicon.png">
+  <link rel="stylesheet" href="/static/shop.css">
+</head>
+<body>
+<div class="proto-bar">Prototyp · lokal · keine echten Zahlungen · <a href="/admin">Admin</a></div>
+<header class="site">
+  <a class="logo" href="#/"><img src="/static/logo-mark.png" alt="" width="48" height="40"><span id="shopName">Fotokommission</span></a>
+  <nav>
+    <a href="#/gestalten">Gestalten</a>
+    <a href="#/preise">Papiere &amp; Preise</a>
+    <a href="#/verfolgen">Bestellung verfolgen</a>
+  </nav>
+  <a class="cart-btn" href="#/warenkorb" aria-label="Warenkorb">
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 4h2l2.4 11.2a2 2 0 0 0 2 1.6h7.7a2 2 0 0 0 2-1.5L21 8H6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10" cy="20" r="1.4" fill="currentColor"/><circle cx="17" cy="20" r="1.4" fill="currentColor"/></svg>
+    Warenkorb <span class="badge" id="cartCount">0</span>
+  </a>
+</header>
+
+<main>
+  <!-- ============ HOME ============ -->
+  <section class="view" data-view="home">
+    <div class="hero">
+      <div class="hero-text">
+        <h1>Deine Bilder als Fine-Art-Druck</h1>
+        <p class="lead">Gedruckt mit 12 Pigmenttinten auf Baumwoll- und Fotopapier. Ausschnitt, Format und Rand wählst du selbst, mit Vorschau in Originalproportion.</p>
+        <a class="btn primary big" href="#/gestalten">Jetzt Bild hochladen</a>
+        <p class="muted small" id="heroFrom"></p>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <div class="frame f1"><div></div></div>
+        <div class="frame f2"><div></div></div>
+      </div>
+    </div>
+
+    <div class="steps">
+      <div><span>1</span><h3>Hochladen</h3><p>JPEG, TIFF oder PNG. Wir prüfen sofort, ob die Auflösung für die Grösse reicht.</p></div>
+      <div><span>2</span><h3>Gestalten</h3><p>Papier, Format und weissen Rand wählen, Ausschnitt verschieben und zoomen.</p></div>
+      <div><span>3</span><h3>Abholen</h3><p id="stepDelivery">Wir drucken gesammelt, schneiden und verpacken deinen Druck. Sobald er bereit ist, holst du ihn ab.</p></div>
+    </div>
+
+    <h2 class="section-title" id="papiere">Papiere</h2>
+    <div class="papers" id="paperCards"></div>
+
+    <h2 class="section-title" id="preise">Preise</h2>
+    <div class="table-wrap"><table class="prices" id="priceTable"></table></div>
+    <p class="muted small" id="priceNote"></p>
+
+    <h2 class="section-title">Häufige Fragen</h2>
+    <div class="faq">
+      <details><summary>Wie lange dauert es?</summary><p id="faqTime"></p></details>
+      <details><summary>Welche Dateien eignen sich?</summary><p>JPEG, TIFF oder PNG, am besten in voller Auflösung mit eingebettetem Farbprofil (sRGB, Adobe RGB oder ProPhoto). Ohne Profil gehen wir von sRGB aus. Die Vorschau zeigt dir sofort, ob die Auflösung für die gewählte Grösse reicht.</p></details>
+      <details><summary>Was bedeutet «weisser Rand»?</summary><p>Das Bild sitzt innerhalb des Druckformats mit einem weissen Papierrand rundherum, zum Beispiel für einen Rahmen ohne Passepartout. Das Format bleibt gleich, das Bild wird entsprechend kleiner.</p></details>
+      <details><summary>Wird mein Bild beschnitten?</summary><p>Bei «Zuschneiden» füllt das Bild das Format und du wählst den Ausschnitt selbst. Bei «Ganzes Bild» wird nichts abgeschnitten; passt das Seitenverhältnis nicht, bleibt dort weisses Papier.</p></details>
+    </div>
+  </section>
+
+  <!-- ============ DESIGN ============ -->
+  <section class="view" data-view="design">
+    <div class="page-head">
+      <h1 id="designTitle">Druck gestalten</h1>
+      <a href="#/warenkorb" class="muted" id="designBack" hidden>Zurück zum Warenkorb</a>
+    </div>
+    <div id="drop" class="drop">
+      <input id="file" type="file" accept=".jpg,.jpeg,.tif,.tiff,.png" hidden>
+      <p id="dropText"><strong>Bild hierher ziehen</strong> oder <button type="button" class="link" data-pick>Datei wählen</button></p>
+      <p class="muted small">JPEG, TIFF oder PNG, bis 500 MB</p>
+    </div>
+
+    <div id="editor" class="editor" hidden>
+      <div class="stage-col">
+        <div id="stage" class="stage">
+          <div id="paper" class="paper">
+            <div id="area" class="area"><img id="photo" alt="" draggable="false"></div>
+          </div>
+        </div>
+        <div class="zoom-row" id="zoomRow">
+          <span class="muted">Zoom</span>
+          <input id="zoom" type="range" min="1" max="4" step="0.01" value="1">
+          <button type="button" class="link" id="center">Zentrieren</button>
+        </div>
+        <p class="hint" id="hint"></p>
+      </div>
+
+      <div class="options">
+        <label class="field">Papier <select id="paperSel"></select></label>
+        <label class="field">Grösse <select id="sizeSel"></select></label>
+        <div class="field custom" id="customRow" hidden>
+          <input id="customW" type="number" min="5" step="0.1" placeholder="Breite"> ×
+          <input id="customH" type="number" min="5" step="0.1" placeholder="Höhe"> cm
+        </div>
+        <div class="field">Ausrichtung
+          <div class="seg" id="orient"><button type="button" data-v="hoch">Hochformat</button><button type="button" data-v="quer">Querformat</button></div>
+        </div>
+        <div class="field">Bild
+          <div class="seg" id="mode"><button type="button" data-v="fill">Zuschneiden</button><button type="button" data-v="fit">Ganzes Bild</button></div>
+        </div>
+        <label class="field">Weisser Rand <select id="borderSel"></select></label>
+        <label class="field">Anzahl <input id="copies" type="number" min="1" max="100" value="1"></label>
+
+        <div class="facts">
+          <div><span>Format</span><strong id="factSize">–</strong></div>
+          <div><span>Bildfläche</span><strong id="factArea">–</strong></div>
+          <div><span>Druckqualität</span><strong id="factDpi">–</strong></div>
+        </div>
+        <p id="warn" class="warn" hidden></p>
+
+        <div class="price-box">
+          <div class="price" id="price">–</div>
+          <div class="muted small" id="priceSub"></div>
+        </div>
+        <button type="button" id="addBtn" class="btn primary block">In den Warenkorb</button>
+        <div id="added" class="added" hidden>
+          <p class="added-title">✓ Im Warenkorb</p>
+          <button type="button" class="btn primary block" id="addMore">Weiteres Bild hochladen</button>
+          <a class="btn ghost block" href="#/warenkorb" id="goCart">Zum Warenkorb</a>
+          <button type="button" class="link small" id="variant">Dieses Bild nochmals in anderer Variante</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ CART ============ -->
+  <section class="view" data-view="cart">
+    <div class="page-head"><h1>Warenkorb</h1></div>
+    <div id="cartEmpty" class="empty" hidden>
+      <p>Dein Warenkorb ist leer.</p>
+      <a class="btn primary" href="#/gestalten">Bild hochladen</a>
+    </div>
+    <div id="cartFull" class="two-col" hidden>
+      <div id="cartLines" class="lines"></div>
+      <aside class="summary">
+        <h2>Zusammenfassung</h2>
+        <div id="cartSummary"></div>
+        <a class="btn primary block" id="toCheckout" href="#/kasse">Zur Kasse</a>
+        <a class="btn ghost block" href="#/gestalten">Weiteres Bild gestalten</a>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ============ CHECKOUT ============ -->
+  <section class="view" data-view="checkout">
+    <div class="page-head"><h1>Kasse</h1><a href="#/warenkorb" class="muted">Zurück zum Warenkorb</a></div>
+    <form id="checkoutForm" class="two-col" novalidate>
+      <div class="form">
+        <h2>Kontakt</h2>
+        <label class="field">E-Mail <input name="email" type="email" autocomplete="email" required></label>
+        <label class="field">Telefon (optional) <input name="phone" type="tel" autocomplete="tel"></label>
+
+        <h2>Rechnungsadresse</h2>
+        <label class="field">Vor- und Nachname <input name="name" autocomplete="name" required></label>
+        <label class="field">Strasse und Nr. <input name="street" autocomplete="street-address" required></label>
+        <div class="row-2">
+          <label class="field">PLZ <input name="zip" inputmode="numeric" autocomplete="postal-code" required></label>
+          <label class="field">Ort <input name="city" autocomplete="address-level2" required></label>
+        </div>
+        <label class="field">Land <select name="country" id="countrySel"></select></label>
+        <label class="field">Bemerkung (optional) <textarea name="note" rows="2"></textarea></label>
+
+        <h2>Abholung</h2>
+        <div id="shipOptions" class="radios"></div>
+        <div id="pickupPick" class="pickup-pick">
+          <div class="field">Abholtermin wählen <div id="pickupDates" class="date-chips"></div></div>
+          <div class="field" id="pickupWindowField">Zeitfenster <div id="pickupWindows" class="radios inline"></div></div>
+          <div id="noPickup" class="info-box" hidden><strong>Termin folgt</strong>
+            <p>Zurzeit sind keine Abholtermine freigeschaltet. Bestelle trotzdem: Wir melden uns per E-Mail mit einem Termin.</p></div>
+        </div>
+
+        <h2>Zahlung</h2>
+        <div class="radios">
+          <label class="radio on"><input type="radio" name="payment" value="test" checked> Testzahlung <span class="muted">(Prototyp, kein Geld)</span></label>
+          <label class="radio disabled"><input type="radio" disabled> Karte, TWINT, Apple Pay via Stripe <span class="muted">(folgt)</span></label>
+        </div>
+
+        <label class="check"><input type="checkbox" name="terms"> Ich akzeptiere die <a href="#/agb">AGB</a> und habe die <a href="#/datenschutz">Datenschutzerklärung</a> gelesen.</label>
+        <p id="checkoutError" class="warn" hidden></p>
+      </div>
+      <aside class="summary">
+        <h2>Deine Bestellung</h2>
+        <div id="checkoutLines" class="mini-lines"></div>
+        <div id="checkoutSummary"></div>
+        <button type="submit" class="btn primary block" id="payBtn">Kostenpflichtig bestellen</button>
+      </aside>
+    </form>
+  </section>
+
+  <!-- ============ TEST PAYMENT ============ -->
+  <section class="view" data-view="pay">
+    <div class="pay-box">
+      <p class="eyebrow">Testzahlung</p>
+      <h1 id="payAmount">–</h1>
+      <p class="muted" id="payOrder"></p>
+      <p class="note">Hier kommt später die Zahlungsseite von Stripe (Karte, TWINT, Apple Pay). Im Prototyp simulierst du das Ergebnis.</p>
+      <div class="pay-actions">
+        <button type="button" class="btn primary" id="paySuccess">Zahlung erfolgreich</button>
+        <button type="button" class="btn ghost" id="payCancel">Zahlung abbrechen</button>
+      </div>
+      <p id="payMsg" class="warn" hidden></p>
+    </div>
+  </section>
+
+  <!-- ============ ORDER / CONFIRMATION ============ -->
+  <section class="view" data-view="order">
+    <div id="orderBox"></div>
+  </section>
+
+  <!-- ============ TRACK ============ -->
+  <section class="view" data-view="track">
+    <div class="page-head"><h1>Bestellung verfolgen</h1></div>
+    <form id="trackForm" class="track-form">
+      <label class="field">Bestellnummer <input name="order_no" placeholder="z. B. 2612-0001" required></label>
+      <label class="field">E-Mail <input name="email" type="email" required></label>
+      <button class="btn primary" type="submit">Anzeigen</button>
+    </form>
+    <p id="trackError" class="warn" hidden></p>
+    <div id="trackBox"></div>
+  </section>
+
+  <!-- ============ LEGAL PLACEHOLDERS ============ -->
+  <section class="view" data-view="legal">
+    <div class="page-head"><h1 id="legalTitle"></h1></div>
+    <p class="muted">Platzhalter. Hier kommen später Impressum, AGB und Datenschutzerklärung hin.</p>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div><strong id="footName">Fotokommission</strong><br><span class="muted small">Fine-Art-Drucke aus der Schweiz</span></div>
+  <div class="foot-links"><a href="#/impressum">Impressum</a><a href="#/agb">AGB</a><a href="#/datenschutz">Datenschutz</a></div>
+</footer>
+
+<script src="/static/common.js"></script>
+<script src="/static/editor.js"></script>
+<script src="/static/store.js"></script>
+</body>
+</html>

@@ -1,0 +1,100 @@
+# Autoprint configuration. All lengths in millimetres.
+
+papers_file = "papers.toml"
+
+[paths]
+# shared_dir: may be in Google Drive. Holds inbox/, store/, batches/, rejected/, status/, backup/.
+#   Windows with Google Drive for Desktop (folder set to "mirror"), e.g.
+#   shared_dir = 'C:\Users\Druck\My Drive\PrintQueue'
+#   Raspberry Pi: a local folder that rclone syncs (see run.sh).
+shared_dir = "data"
+# local_dir: NEVER in Google Drive / Synology / a network drive (database, lock, log, temp files).
+#   Empty = Windows %LOCALAPPDATA%\autoprint, Linux/macOS ~/.local/share/autoprint
+local_dir = ""
+
+[printer]
+backend = "dryrun"         # dryrun = print nothing | windows = Canon driver | direct = PDF to the printer
+default_paper = "canon-pro-luster"   # used until `set-paper` is run once
+host = ""                  # printer IP for backend "direct"
+port = 9100
+sumatra_path = 'C:\Program Files\SumatraPDF\SumatraPDF.exe'
+
+[layout]
+side_margin_mm = 5         # paper edge -> trim edge
+lead_margin_mm = 15
+trail_margin_mm = 15
+gutter_mm = 8              # gap between prints (crop marks and labels sit here); admin may override, 4-20
+bleed_mm = 1               # image runs 1 mm past the trim line, so no white edge after cutting
+min_length_mm = 200
+max_length_mm = 3000
+allow_rotation = true
+render_dpi = 300
+jpeg_quality = 95          # 0 = lossless (much larger PDFs)
+min_effective_dpi = 150
+preview_dpi = 20
+
+[triggers]
+# Automatic printing happens only in print runs (see README «Ablauf»).
+print_interval_days = 7    # a print run every 7 days, at the first check time of the day
+due_margin_days = 2        # a print must be done this many days before its pickup date (cut, pack)
+check_times = ["09:00"]    # daily check: print runs, and between runs only if a pickup date would be missed
+final_check_minutes = 30   # after deciding: wait this long, take in late orders, then print
+maintenance = true         # a print run with nothing to print prints a colour strip (nozzles)
+# The admin page can change all of these (written to steuerung/einstellungen.json on Google Drive).
+
+[cleanup]
+# Days after which files are deleted from the shared folder (Google Drive). 0 = keep forever.
+batches_days = 30          # PDFs and previews of printed batches
+previews_days = 2          # trial layouts ("vorschau_*")
+originals_days = 60        # originals of printed orders; after this no reprint is possible
+rejected_days = 30
+uploads_days = 7           # shop uploads that never became an order (also empties old carts)
+
+[shop]
+# Shop prototype (python -m shop). Sizes offered in the shop, in mm, short x long side.
+# Prices come from [pricing] by area, so any size can be offered here.
+name = "Fotokommission"
+sizes = ["100x150", "130x180", "150x200", "200x300", "300x400", "300x450", "400x500", "400x600", "500x700", "600x900"]
+borders_mm = [0, 10, 20, 30, 50]
+warn_dpi = 200             # below this the shop shows a warning; below min_effective_dpi it blocks
+countries = ["CH", "LI"]
+pickup_info = "Abholung in [Adresse]. Wir melden uns per E-Mail, sobald dein Druck bereit ist."  # placeholder
+
+[pricing]
+# Price points from the price calculation (Dec 2026): a price per paper for a few reference formats.
+# Any size is priced by its area, on a straight line between the two nearest price points; smaller
+# than the smallest point costs that point's price; beyond the largest the price grows with the area.
+# Rounded to round_to_chf. The admin page can change the points and which papers are offered.
+currency = "CHF"
+vat_percent = 8.1          # prices include VAT; 0 = show no VAT
+round_to_chf = 0.5
+price_points = [
+  { id = "10x15", name = "Postkarte", size = "100x150" },
+  { id = "a4", name = "A4", size = "210x297" },
+  { id = "a3", name = "A3", size = "297x420" },
+  { id = "a2", name = "A2", size = "420x594" },
+  { id = "a1", name = "A1", size = "594x841" },
+]
+
+[pricing.prices.canon-pro-luster]    # "Photo Paper"
+10x15 = 1.00
+a4 = 4.00
+a3 = 12.00
+a2 = 16.00
+a1 = 32.00
+
+[pricing.prices.hfa-photorag-308]    # "Fine Art Paper"
+10x15 = 3.50
+a4 = 11.50
+a3 = 26.50
+a2 = 49.50
+a1 = 68.50
+
+[[pricing.shipping]]
+# Only pickup for now. More methods (e.g. post) can be added later as further [[pricing.shipping]] blocks.
+id = "pickup"
+name = "Abholung"
+chf = 0.0
+
+[payment]
+provider = "test"          # test = simulated payment page; "stripe" comes later (see shop/payments.py)

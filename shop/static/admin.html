@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin · Fotokommission</title>
+  <link rel="icon" href="/static/favicon.png">
+  <link rel="stylesheet" href="/static/shop.css">
+</head>
+<body class="admin">
+<div class="proto-bar">Admin-Prototyp · ohne Login, nur lokal · <a href="/">zum Shop</a></div>
+<header class="site">
+  <span class="logo"><img src="/static/logo-mark.png" alt="" width="48" height="40">Admin</span>
+  <nav></nav>
+  <button type="button" class="btn" id="reload">Aktualisieren</button>
+</header>
+<main>
+  <div class="admin-grid" style="margin-top:24px">
+    <div>
+    <section class="panel">
+      <h2>Bestellungen</h2>
+      <table class="data">
+        <thead><tr><th>Nr.</th><th>Abholung</th><th>Kunde</th><th>Drucke</th><th>Total</th><th>Status</th><th></th></tr></thead>
+        <tbody id="orders"></tbody>
+      </table>
+    </section>
+
+    <section class="panel" style="margin-top:24px">
+      <h2>Abholtermine</h2>
+      <p class="muted small">Tragt die Tage ein, an denen ihr vor Ort seid. Kunden können nur diese Termine wählen.
+        Mehrere Zeitfenster mit Komma trennen, z. B. <code>10:00-12:00, 14:00-17:00</code>.</p>
+      <div id="pickupDays"></div>
+      <button type="button" class="link" id="addDay">+ Termin hinzufügen</button>
+      <div class="form-row">
+        <label class="field">Wählbar frühestens … Tage nach der Bestellung <input type="number" id="leadDays" min="0" max="60"></label>
+      </div>
+      <p class="muted small">Empfehlung: Drucklauf-Intervall plus Puffer (7 + 2 = 9 Tage). Dann reicht der wöchentliche Drucklauf für jeden Termin, und es braucht keinen Extradruck.</p>
+      <button type="button" class="btn primary" id="savePickup">Speichern</button>
+      <p id="pickupMsg" class="small" hidden></p>
+      <p class="muted small" id="pickupPreview"></p>
+    </section>
+
+    <section class="panel" style="margin-top:24px">
+      <h2>Papiere im Shop</h2>
+      <p class="muted small">Was Kunden bestellen können. Bestellungen für ein abgewähltes Papier werden trotzdem gedruckt.
+        Ein ganz neues Papier zuerst in <code>papers.toml</code> eintragen (ICC-Profil, Druckertreiber), dann erscheint es hier.</p>
+      <p class="muted small">Preise: Ihr tragt die Preise eurer Kalkulation ein. Jede Grösse im Shop wird nach ihrer Fläche
+        zwischen den zwei nächsten Kalkulationspreisen eingerechnet und auf 50 Rappen gerundet; unter der Postkarte gilt der
+        Postkartenpreis. Die Liste darunter zeigt das Ergebnis nach dem Speichern.</p>
+      <div id="paperList"></div>
+      <button type="button" class="btn primary" id="savePapers">Speichern</button>
+      <p id="paperMsg" class="small" hidden></p>
+    </section>
+    </div>
+
+    <section class="panel">
+      <h2>Druckerei</h2>
+      <label class="field">Eingelegtes Papier <select id="loadedSel"></select></label>
+      <div class="buttons">
+        <button type="button" class="btn primary" id="layoutBtn">PDF-Layout bauen</button>
+        <button type="button" class="btn primary" id="runBtn" title="Was der Zeitplaner alle 15 Minuten macht">Zeitplaner-Lauf</button>
+        <button type="button" class="btn" id="forceBtn" title="Drucken, auch wenn die Ausnutzung noch tief ist">Jetzt drucken</button>
+      </div>
+      <p class="muted small">«PDF-Layout bauen» zeigt den nächsten Batch, ohne etwas als gedruckt zu markieren.
+        «Zeitplaner-Lauf» macht im Test sofort einen Drucklauf. «Jetzt drucken» druckt den nächsten Batch für das
+        eingelegte Papier, auch bei schlechter Ausnutzung. Der Drucker-PC sieht die Anforderung beim nächsten kurzen
+        Blick in den Steuerordner (alle 15 Minuten), im Testmodus sofort. Einzelne Bestellungen lassen sich in der
+        Liste links mit «sofort drucken» vorziehen.</p>
+      <p id="requestBox" class="request-box" hidden></p>
+
+      <details class="plan-settings" id="planSettings">
+        <summary>Druckplanung <span class="muted small" id="planSummary"></span></summary>
+        <p class="muted small">Automatisch gedruckt wird nur im Drucklauf, alle paar Tage zur Prüfzeit. Mit kommt
+          immer, was vor dem nächsten Drucklauf fertig sein muss (Abholtermin minus Puffer, oder noch kein Termin).
+          Bestellungen mit späterem Abholtermin werden auf die Druckläufe bis zu ihrem Termin verteilt, so dass jeder
+          Lauf etwas zu tun hat und den Bogen gut ausnutzt; der aktuelle zählt dabei am meisten. An den anderen Tagen druckt die Prüfung nur, wenn
+          sonst ein Abholtermin verpasst würde. Nach dem Entscheid wartet er die Nachfrist ab und nimmt bis dahin
+          eingetroffene Bestellungen noch mit.</p>
+        <div class="form-row">
+          <label class="field">Drucklauf alle … Tage <input type="number" id="psInterval" min="1" max="30" step="1"></label>
+          <label class="field">Prüfzeit (täglich) <input id="psTimes" placeholder="09:00"></label>
+        </div>
+        <div class="form-row">
+          <label class="field">Nachfrist vor dem Druck (Minuten) <input type="number" id="psFinal" min="0" max="240" step="5"></label>
+          <label class="field">Puffer vor dem Abholtermin (Tage) <input type="number" id="psDue" min="0" max="7" step="0.5"></label>
+        </div>
+        <div class="form-row">
+          <label class="field">Zwischenraum zwischen den Drucken (mm)
+            <input type="number" id="psGutter" min="4" max="20" step="0.5"></label>
+          <p class="muted small">Darin liegen Anschnitt, Schnittmarken und Beschriftung. Weniger Zwischenraum
+            macht den Bogen pro Reihe um die Differenz kürzer (8 → 5 mm: etwa 1 % weniger Papier); unter 6 mm
+            werden Schnittmarken kürzer, bei 4 mm auch die Schrift kleiner. config.toml: <span id="psGutterDefault"></span> mm.</p>
+        </div>
+        <label class="check"><input type="checkbox" id="psMaint"> Düsenpflege: Hat ein Drucklauf gar nichts zu drucken,
+          druckt er einen Farbstreifen (ca. 61 × 20 cm Papier), damit die Tinte nicht eintrocknet.</label>
+        <button type="button" class="btn primary" id="savePlan">Speichern</button>
+        <p id="planMsg" class="small" hidden></p>
+      </details>
+
+      <div id="result" hidden>
+        <div class="stats" id="stats"></div>
+        <p id="decision" class="decision"></p>
+        <ul id="rejected" class="warn"></ul>
+        <h3>Sortierliste</h3>
+        <div id="sorting" class="sorting"></div>
+        <div class="sheet-wrap" id="sheetWrap"><img id="sheet" alt="Layout des Batches"></div>
+        <p><a id="pdfLink" target="_blank" rel="noopener">PDF öffnen</a></p>
+      </div>
+
+      <h3>Drucke</h3>
+      <table class="data">
+        <thead><tr><th>Druck</th><th>Format</th><th>Rand</th><th>Papier</th><th>dpi</th><th>Status</th></tr></thead>
+        <tbody id="queueBody"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <section class="panel batch-panel" id="batchPanel">
+    <h2>Batches</h2>
+    <h3>Geplant</h3>
+    <p class="muted small">Jeder kommende Drucklauf als Bogen, so wie er heute verteilt ist. Bei jedem Drucklauf wird
+      mit den neuen Bestellungen neu verteilt; gedruckt wird immer nur der erste.</p>
+    <div id="plannedBatches" class="batch-grid"><p class="muted small">«PDF-Layout bauen» zeigt hier die geplanten Bögen.</p></div>
+    <h3>Erstellt</h3>
+    <p class="muted small">Alle Batches, die der Drucker-PC gebaut hat, die neusten zuerst. Bild und PDF bleiben
+      nach dem Druck noch einige Tage auf Drive (Aufräumen).</p>
+    <div id="madeBatches" class="batch-grid"></div>
+  </section>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/admin.js"></script>
+</body>
+</html>

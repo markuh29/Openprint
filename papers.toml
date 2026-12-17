@@ -1,0 +1,22 @@
+# One entry per paper. Only one is loaded at a time (`python -m autoprint set-paper <id>`).
+# icc: output profile for this paper on the PRO-2600 (from Canon or the paper maker).
+#      Empty = convert to sRGB (only for testing, or for backend "direct").
+# windows_queue: name of the Windows printer queue preset for this paper (backend "windows").
+
+[papers.canon-pro-luster]
+name = "Canon Pro Luster"
+description = "Fotopapier mit seidig glänzender Oberfläche. Satte Farben, tiefes Schwarz, robust."
+roll_width_mm = 610
+icc = ""
+intent = "relative"
+bpc = true
+windows_queue = "PRO-2600 Luster"
+
+[papers.hfa-photorag-308]
+name = "Hahnemühle Photo Rag 308"
+description = "Mattes Baumwoll-Fine-Art-Papier, 308 g/m². Samtige Oberfläche, museumstauglich."
+roll_width_mm = 610
+icc = ""
+intent = "relative"
+bpc = true
+windows_queue = "PRO-2600 PhotoRag"
