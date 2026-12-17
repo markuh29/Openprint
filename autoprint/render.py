@@ -58,6 +58,21 @@ class BatchFiles:
     preview: Path
 
 
+@dataclass
+class SheetGeometry:
+    """The page for build(): by default the roll (as wide as the paper, as long as the plan, prints
+    offset by the side and lead margins). Manual prints place prints anywhere on a roll section or
+    a single sheet and may leave out the crop marks and labels."""
+    width_mm: float
+    height_mm: float
+    origin_x_mm: float          # placements are relative to this point of the page
+    origin_y_mm: float
+    header: bool = True         # batch name, paper and date in the lead margin
+    marks: bool = True
+    labels: bool = True
+    gutter_mm: float | None = None   # for the size of marks and labels; None = [layout] gutter_mm
+
+
 def _prepare_image(row: sqlite3.Row, rotated: bool, cfg: Config) -> tuple[Image.Image, float, float, float, float]:
     """Return (image in paper space, x_off, y_off, box_w, box_h) relative to the trim box, in mm, unrotated."""
     paper = cfg.paper(row["paper_id"])
@@ -192,16 +207,19 @@ def fit_label(text: str, width_mm: float, size_pt: float) -> tuple[str, float]:
     return text, size
 
 
-def build(cfg: Config, conn: sqlite3.Connection, plan: Plan, batch_id: str) -> BatchFiles:
+def build(cfg: Config, conn: sqlite3.Connection, plan: Plan, batch_id: str,
+          sheet: SheetGeometry | None = None, rows: dict | None = None) -> BatchFiles:
+    """rows: the items by item_id (dicts with the columns of `items`); default: read from conn."""
     lay = cfg.layout
     paper = cfg.paper(plan.paper_id)
+    geo = sheet or SheetGeometry(paper.roll_width_mm, plan.length_mm, lay.side_margin_mm, lay.lead_margin_mm)
     # Build everything in the local temp folder and move it into the shared folder only when
     # complete, so Google Drive never uploads a half-written PDF.
     tmp = cfg.paths.tmp / batch_id
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
 
-    page_w, page_h = paper.roll_width_mm, plan.length_mm
+    page_w, page_h = geo.width_mm, geo.height_mm
     pdf_path = tmp / f"{batch_id}.pdf"
     c = canvas.Canvas(str(pdf_path), pagesize=(page_w * mm, page_h * mm), pageCompression=1)
     c.setTitle(batch_id)
@@ -215,20 +233,23 @@ def build(cfg: Config, conn: sqlite3.Connection, plan: Plan, batch_id: str) -> B
         return (page_h - top_mm - height_mm) * mm
 
     preview_labels: list[tuple[list[int], str]] = []
-    rows = {r["item_id"]: r for r in conn.execute(
-        f"SELECT * FROM items WHERE item_id IN ({','.join('?' * len(plan.item_ids))})", plan.item_ids)}
+    if rows is None:
+        rows = {r["item_id"]: r for r in conn.execute(
+            f"SELECT * FROM items WHERE item_id IN ({','.join('?' * len(plan.item_ids))})", plan.item_ids)}
 
-    c.setFont("Helvetica", lay.label_pt)
-    c.setFillGray(0.35)
-    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    c.drawString(lay.side_margin_mm * mm, pdf_y(lay.lead_margin_mm / 2, 0),
-                 f"{batch_id}  ·  {paper.name}  ·  {len(plan.item_ids)} Drucke  ·  {stamp}")
+    if geo.header:
+        c.setFont("Helvetica", lay.label_pt)
+        c.setFillGray(0.35)
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        c.drawString(lay.side_margin_mm * mm, pdf_y(lay.lead_margin_mm / 2, 0),
+                     f"{batch_id}  ·  {paper.name}  ·  {len(plan.item_ids)} Drucke  ·  {stamp}")
 
-    mark_off, mark_len, label_pt = gap_geometry(lay.gutter_mm, lay.bleed_mm, lay.label_pt)
+    gutter = lay.gutter_mm if geo.gutter_mm is None else geo.gutter_mm
+    mark_off, mark_len, label_pt = gap_geometry(gutter, lay.bleed_mm, lay.label_pt)
 
     for i, p in enumerate(plan.packing.placements):
         row = rows[p.id]
-        tx, ty = lay.side_margin_mm + p.x, lay.lead_margin_mm + p.y  # trim box, top-left, mm
+        tx, ty = geo.origin_x_mm + p.x, geo.origin_y_mm + p.y  # trim box, top-left, mm
         try:
             img, ox, oy, bw, bh = _prepare_image(row, p.rotated, cfg)
         except Exception as exc:  # broken file, bad profile, ...: park this item, keep the rest
@@ -248,19 +269,20 @@ def build(cfg: Config, conn: sqlite3.Connection, plan: Plan, batch_id: str) -> B
         # crop marks at the four trim corners, pointing away from the print
         c.setStrokeGray(0)
         c.setLineWidth(0.25)
-        if mark_len > 0:
+        if geo.marks and mark_len > 0:
             for cx, sx in ((tx, -1), (tx + p.w, 1)):
                 for cy, sy in ((ty, -1), (ty + p.h, 1)):
                     c.line((cx + sx * mark_off) * mm, pdf_y(cy, 0),
                            (cx + sx * (mark_off + mark_len)) * mm, pdf_y(cy, 0))
                     c.line(cx * mm, pdf_y(cy + sy * mark_off, 0),
                            cx * mm, pdf_y(cy + sy * (mark_off + mark_len), 0))
-        c.setFillGray(0.2)
-        start = mark_off + mark_len + 1
-        text, size = fit_label(label_text(row, p.rotated), p.w - 2 * start, label_pt)
-        c.setFont("Helvetica", size)
-        # baseline: below the bleed, cap height (~0.75 em) above it; descenders stay above the next bleed
-        c.drawString((tx + start) * mm, pdf_y(ty + p.h + lay.bleed_mm + LABEL_PAD_MM + 0.75 * size * PT_MM, 0), text)
+        if geo.labels and label_pt >= 3:      # narrower gaps (manual prints): no label
+            c.setFillGray(0.2)
+            start = (mark_off + mark_len + 1) if geo.marks else 1
+            text, size = fit_label(label_text(row, p.rotated), p.w - 2 * start, label_pt)
+            c.setFont("Helvetica", size)
+            # baseline: below the bleed, cap height (~0.75 em) above it; descenders stay above the next bleed
+            c.drawString((tx + start) * mm, pdf_y(ty + p.h + lay.bleed_mm + LABEL_PAD_MM + 0.75 * size * PT_MM, 0), text)
 
         # preview
         box = [round(v * pv_scale) for v in (tx + ox, ty + oy, tx + ox + bw, ty + oy + bh)]

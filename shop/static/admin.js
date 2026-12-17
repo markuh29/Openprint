@@ -448,7 +448,11 @@ function pickupCell(o) {
 function showPapers({ papers, points, sizes }) {
   $('paperList').innerHTML = papers.map((p) => `
     <div class="paper-row" data-id="${esc(p.id)}">
-      <label class="check"><input type="checkbox" data-k="active" ${p.active ? 'checked' : ''}> im Shop</label>
+      <select data-k="use" aria-label="Verwendung">
+        <option value="shop" ${p.use === 'shop' ? 'selected' : ''}>im Shop bestellbar</option>
+        <option value="intern" ${p.use === 'intern' ? 'selected' : ''}>nur intern (Anlässe)</option>
+        <option value="off" ${p.use === 'off' ? 'selected' : ''}>nicht verwendet</option>
+      </select>
       <input data-k="name" value="${esc(p.name)}" aria-label="Name">
       <textarea data-k="description" rows="2" aria-label="Beschreibung">${esc(p.description || '')}</textarea>
       <div class="format-prices"><span class="small">Kalkulation</span>${points.map((f) => `
@@ -456,7 +460,7 @@ function showPapers({ papers, points, sizes }) {
         <span class="muted small">CHF</span></div>
       <p class="sale-prices small">${p.sale_cents
         ? '<span class="muted">Ergibt im Shop:</span> ' + sizes.map((s, i) => `${cm(s[0])}×${cm(s[1])}&nbsp;<strong>${money(p.sale_cents[i])}</strong>`).join(' · ')
-        : '<span class="warn small">Preise unvollständig</span>'}</p>
+        : (p.use === 'shop' ? '<span class="warn small">Preise unvollständig: so nicht im Shop</span>' : '<span class="muted">Ohne Preise: nicht im Shop.</span>')}</p>
       <div class="icc-row small">
         <span>ICC-Profil: ${p.icc
           ? `<strong>${esc(p.icc.name)}</strong> <span class="muted">(${p.icc.source === 'upload' ? 'hochgeladen' : 'aus papers.toml'}, ${esc(p.icc.file)})</span>`
@@ -495,7 +499,7 @@ $('savePapers').onclick = async () => {
   const papers = [...$('paperList').children].map((row) => {
     const get = (k) => row.querySelector(`[data-k=${k}]`);
     const prices = Object.fromEntries([...row.querySelectorAll('[data-f]')].map((i) => [i.dataset.f, i.value]));
-    return { id: row.dataset.id, active: get('active').checked, name: get('name').value,
+    return { id: row.dataset.id, use: get('use').value, name: get('name').value,
       prices, description: get('description').value };
   });
   const msg = $('paperMsg');
@@ -551,9 +555,11 @@ $('forceBtn').onclick = () => {
   if (!confirm(`Jetzt drucken, auch wenn die Ausnutzung noch tief ist?${detail}`)) return;
   printSide('/api/print-request', {});
 };
-$('reload').onclick = () => { loadOrders(); loadQueue(); loadBatches(); loadDateFiles(); };
+$('reload').onclick = () => { loadOrders(); loadQueue(); loadBatches(); loadDateFiles(); loadStock(); };
 Promise.all([loadPickup(), loadQueue()]).then(loadOrders);
 loadPapers();
 loadPlan();
 loadBatches();
 loadDateFiles();
+async function loadStock() { renderStock($('stockPanel'), (await api('/api/admin/stock')).stock, loadStock); }
+loadStock();

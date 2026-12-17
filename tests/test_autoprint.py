@@ -165,6 +165,9 @@ class PipelineTestBase(unittest.TestCase):
         self.conn = db.connect(self.cfg.paths.db)
         self.cfg.paths.inbox.mkdir(parents=True)
         self.n = 0
+        from autoprint import stock
+        for paper in self.cfg.papers:          # plenty of paper (the stock tests set their own)
+            stock.set_roll(self.cfg, self.conn, paper, 100_000)
 
     def tearDown(self):
         self.conn.close()
@@ -737,6 +740,467 @@ class CliTests(PipelineTestBase):
         self.assertEqual(backup.execute("SELECT COUNT(*) FROM items").fetchone()[0], 1)
         backup.close()
         self.assertFalse(str(self.cfg.paths.db).startswith(str(self.cfg.paths.store.parent)))
+
+
+class UiTests(PipelineTestBase):
+    """The printer PC interface (python -m autoprint ui)."""
+
+    def setUp(self):
+        super().setUp()
+        import threading
+        from autoprint import ui
+        self.server = ui.make_server(self.dir / "config.toml", port=0)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def call(self, path, body=None, headers=None):
+        import urllib.error
+        import urllib.request
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.base + path, data=data,
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as res:
+                raw = res.read()
+                return res.status, (json.loads(raw) if "json" in res.headers["Content-Type"] else raw)
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"{}")
+
+    def test_status_after_a_scheduled_run(self):
+        from autoprint import cli
+        self.add_order(age_days=10)
+        with mock.patch("sys.stdout"):
+            cli.main(["--config", str(self.dir / "config.toml"), "run"])
+        code, s = self.call("/api/status")
+        self.assertEqual(code, 200)
+        self.assertFalse(s["scheduler_late"])
+        self.assertTrue(s["last_run_message"].startswith("Batch"))
+        self.assertEqual(s["counts"]["canon-pro-luster"], {"printed": 1})
+        batch = s["batches"][0]
+        self.assertTrue(batch["preview"] and batch["pdf"])
+        self.assertEqual(batch["items"], 1)
+        code, png = self.call(f"/batch/{batch['batch_id']}/preview")
+        self.assertEqual((code, png[:4]), (200, b"\x89PNG"))
+        code, pdf = self.call(f"/batch/{batch['batch_id']}/pdf")
+        self.assertEqual((code, pdf[:4]), (200, b"%PDF"))
+        code, page = self.call("/")
+        self.assertIn(b"Druck-PC", page)
+        self.assertEqual(self.call("/api/log")[0], 200)
+        self.assertTrue(self.call("/api/plan")[1]["lines"])
+
+    def test_scheduler_late_without_runs(self):
+        self.assertTrue(self.call("/api/status")[1]["scheduler_late"])
+
+    def test_set_paper(self):
+        code, res = self.call("/api/paper", {"paper": "hfa-photorag-308"})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(planner.loaded_paper(self.cfg, self.conn), "hfa-photorag-308")
+        self.assertEqual(self.call("/api/paper", {"paper": "gibts-nicht"})[0], 400)
+        self.assertEqual(planner.loaded_paper(self.cfg, self.conn), "hfa-photorag-308")
+
+    def test_unknown_batch_confirm_or_release(self):
+        a = self.add_order()
+        with mock.patch.object(backends, "send", side_effect=backends.SendFailed("abbruch", safe_to_retry=False)):
+            runner.run_once(self.cfg, self.conn)
+        s = self.call("/api/status")[1]
+        self.assertEqual([h["item_id"] for h in s["held"]], [a])
+        batch_id = s["batches"][0]["batch_id"]
+        self.assertEqual(s["batches"][0]["status"], "unknown")
+        code, res = self.call("/api/mark-printed", {"batch_id": batch_id})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(self.status(a), "printed")
+        self.assertEqual(self.call("/api/mark-printed", {"batch_id": batch_id})[0], 400)   # only unknown ones
+        self.assertEqual(self.call("/api/release", {"id": a})[0], 400)                     # nothing held
+
+        b = self.add_order()
+        with mock.patch.object(backends, "send", side_effect=backends.SendFailed("abbruch", safe_to_retry=False)):
+            runner.run_once(self.cfg, self.conn)
+        batch_id = self.conn.execute("SELECT batch_id FROM items WHERE item_id=?", (b,)).fetchone()[0]
+        code, res = self.call("/api/release", {"id": batch_id})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(self.status(b), "queued")
+
+    def test_refuses_other_sites_and_foreign_files(self):
+        code, _ = self.call("/api/paper", {"paper": "hfa-photorag-308"}, {"Origin": "https://example.com"})
+        self.assertEqual(code, 403)
+        self.assertNotEqual(planner.loaded_paper(self.cfg, self.conn), "hfa-photorag-308")
+        self.assertEqual(self.call("/vorschau/..%2Fconfig.toml")[0], 404)
+        self.assertEqual(self.call("/batch/gibts-nicht/pdf")[0], 404)
+
+    def test_job_runs_the_command_line(self):
+        self.add_order(age_days=10)
+        code, res = self.call("/api/job", {"kind": "run"})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(self.call("/api/job", {"kind": "preview"})[0], 400)    # one at a time
+        for _ in range(600):
+            job = self.call("/api/job")[1]
+            if not job["running"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual(job["code"], 0, job["output"])
+        self.assertIn("Batch", job["output"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM batches WHERE status='sent'").fetchone()[0], 1)
+        self.assertEqual(self.call("/api/job", {"kind": "rm -rf"})[0], 400)
+
+    def test_login_with_password(self):
+        import urllib.error
+        import urllib.request
+        from autoprint import ui
+        ui.set_password(self.cfg, "geheim1234")
+        self.assertEqual(self.call("/api/status")[0], 401)
+        self.assertEqual(self.call("/api/paper", {"paper": "hfa-photorag-308"})[0], 401)
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.build_opener(NoRedirect).open(self.base + "/manuell")
+        self.assertEqual(ctx.exception.code, 303)
+        self.assertTrue(ctx.exception.headers["Location"].startswith("/login"))
+        self.assertEqual(self.call("/login")[0], 200)
+
+        self.assertEqual(self.call("/api/login", {"password": "falsch"})[0], 401)
+        req = urllib.request.Request(self.base + "/api/login", data=json.dumps({"password": "geheim1234"}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req) as res:
+            cookie = res.headers["Set-Cookie"].split(";")[0]
+        self.assertIn("HttpOnly", res.headers["Set-Cookie"])
+        code, s = self.call("/api/status", headers={"Cookie": cookie})
+        self.assertEqual(code, 200)
+        self.assertTrue(s["auth"]["password"])
+        self.call("/api/logout", {}, headers={"Cookie": cookie})
+        self.assertEqual(self.call("/api/status", headers={"Cookie": cookie})[0], 401)
+
+    def test_too_many_wrong_passwords(self):
+        from autoprint import ui
+        ui.set_password(self.cfg, "geheim1234")
+        with mock.patch("autoprint.ui.time.sleep"):
+            for _ in range(5):
+                self.call("/api/login", {"password": "falsch"})
+            self.assertEqual(self.call("/api/login", {"password": "geheim1234"})[0], 429)
+
+    def test_without_password_only_on_this_computer(self):
+        from autoprint import ui
+        self.assertTrue(ui.is_local("127.0.0.1") and ui.is_local("::1"))
+        self.assertFalse(ui.is_local("192.168.1.20"))
+        with mock.patch("autoprint.ui.is_local", return_value=False):
+            self.assertEqual(self.call("/api/status")[0], 403)
+
+    def test_station_over_http(self):
+        from autoprint import manual, stock
+        stock.set_sheets(self.cfg, self.conn, "canon-pro-luster", "a4", 10)
+        job = manual.new_job(self.cfg, "Event")
+        p = EventTests.photo(self, job)
+        manual.plan_photo(self.cfg, job["id"], p["id"], {"kind": "sheet", "w": 100, "h": 150, "copies": 2,
+                                                         "format": "a4", "paper": "canon-pro-luster"})
+        sid = manual.load_job(self.cfg, job["id"])["sheets"][0]["id"]
+        [eid] = manual.release_sheets(self.cfg, job["id"], [sid])
+        code, v = self.call("/api/station")
+        self.assertEqual(code, 200, v)
+        [e] = v["waiting"]
+        self.assertEqual((e["id"], e["count"], e["kind"]), (eid, 2, "sheet"))
+        self.assertIn("A4", e["load"]["text"])
+        self.assertIsNone(e["stock"])
+        self.assertEqual(self.call("/api/status")[1]["station_waiting"], 1)
+        code, img = self.call(f"/station-thumb/{job['id']}/{p['id']}")
+        self.assertEqual((code, img[:2]), (200, b"\xff\xd8"))
+        code, r = self.call(f"/api/station/{eid}/confirm", {})
+        self.assertEqual(code, 200, r)
+        for _ in range(600):
+            v = self.call("/api/station")[1]
+            if not v["job"]["running"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual(v["job"]["code"], 0, v["job"]["output"])
+        self.assertEqual([d["status"] for d in v["done"]], ["gedruckt"])
+        self.assertEqual(manual.release_state(self.cfg, manual.load_job(self.cfg, job["id"]))[0]["status"], "gedruckt")
+        self.assertEqual(self.call("/api/stock")[1]["papers"][0]["sheets"][0]["count"], 9)
+        self.assertEqual(self.call("/api/station/xyz/confirm", {})[0], 400)
+        code, r = self.call("/api/stock", {"kind": "roll", "paper": "canon-pro-luster", "m": "12.5", "new_roll": True})
+        self.assertEqual(code, 200, r)
+        self.assertEqual(stock.overview(self.cfg, self.conn)["papers"][0]["roll"]["remaining_mm"], 12500)
+        code, r = self.call("/api/paper", {"paper": "hfa-photorag-308", "roll_m": "8"})
+        self.assertEqual(code, 200, r)
+        self.assertIn("8.00 m", r["message"])
+
+
+class EventTests(PipelineTestBase):
+    """Events («Anlässe», manual.py): online layout, roll pool, releases, the station at the printer."""
+
+    def photo(self, job, px=(1800, 1200), name="foto.jpg"):
+        import io
+        from autoprint import manual
+        buf = io.BytesIO()
+        Image.new("RGB", px, (200, 120, 40)).save(buf, "JPEG")
+        data = buf.getvalue()
+        return manual.add_photo(self.cfg, job["id"], name, io.BytesIO(data), len(data))
+
+    def station(self):
+        from autoprint import manual
+        return manual.station_view(self.cfg, self.conn)
+
+    def print_all(self):
+        from autoprint import manual
+        out = []
+        for e in self.station()["waiting"]:
+            manual.confirm(self.cfg, self.conn, e["id"])
+            out.append(manual.print_entry(self.cfg, self.conn, e["id"]))
+        return out
+
+    def test_roll_pool_collects_events_until_released(self):
+        from autoprint import manual, stock
+        a, b = manual.new_job(self.cfg, "Weihnachtsmarkt"), manual.new_job(self.cfg, "Jubiläum")
+        pa, pb = self.photo(a), self.photo(b, px=(1200, 1800))
+        job = manual.plan_photo(self.cfg, a["id"], pa["id"], {"kind": "roll", "w": 100, "h": 150, "copies": 6,
+                                                              "paper": "canon-pro-luster"})
+        self.assertEqual((job["pool"][0]["w"], job["pool"][0]["h"]), (150, 100))   # turned to the landscape photo
+        manual.plan_photo(self.cfg, b["id"], pb["id"], {"kind": "roll", "w": 200, "h": 300, "copies": 2,
+                                                        "paper": "canon-pro-luster"})
+        manual.plan_photo(self.cfg, b["id"], pb["id"], {"kind": "roll", "w": 200, "h": 300, "paper": "hfa-photorag-308"})
+        pool = {p["paper"]: p for p in manual.roll_pool(self.cfg)}
+        self.assertEqual((pool["canon-pro-luster"]["prints"], len(pool["canon-pro-luster"]["jobs"])), (8, 2))
+        self.assertGreater(pool["canon-pro-luster"]["length_mm"], 300)
+        runner.run_once(self.cfg, self.conn)                       # the weekly runs leave the pool alone
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM items").fetchone()[0], 0)
+
+        eid = manual.release_roll(self.cfg, "canon-pro-luster", "Admin")
+        self.assertTrue((self.cfg.paths.control / "manuell" / f"{eid}.json").is_file())
+        self.assertEqual([p["paper"] for p in manual.roll_pool(self.cfg)], ["hfa-photorag-308"])
+        with self.assertRaises(manual.ManualError):
+            manual.release_roll(self.cfg, "canon-pro-luster")      # nothing waiting any more
+        self.assertEqual(manual.release_state(self.cfg, manual.load_job(self.cfg, a["id"]))[0]["status"], "unterwegs")
+        [e] = self.station()["waiting"]
+        self.assertEqual((e["kind"], e["count"], e["load"]["change"]), ("roll", 8, False))
+        self.assertEqual({(p["event"], p["copies"]) for p in e["prints"]}, {("Weihnachtsmarkt", 6), ("Jubiläum", 2)})
+        self.assertFalse((self.cfg.paths.control / "manuell" / f"{eid}.json").exists())   # taken over
+        self.assertEqual(manual.release_state(self.cfg, manual.load_job(self.cfg, a["id"]))[0]["status"], "wartet")
+        before = stock.overview(self.cfg, self.conn)["papers"][0]["roll"]["remaining_mm"]
+        self.print_all()
+        rows = self.conn.execute("SELECT status, order_id, label FROM items").fetchall()
+        self.assertEqual(len(rows), 8)
+        self.assertEqual({r["order_id"] for r in rows}, {f"manuell-{a['id']}", f"manuell-{b['id']}"})
+        self.assertEqual({r["status"] for r in rows}, {"printed"})
+        self.assertIsNone(planner.plan(self.cfg, self.conn, datetime.now(timezone.utc), mode="all"))  # not queued
+        length = self.conn.execute("SELECT SUM(length_mm) FROM batches WHERE batch_id LIKE '%anlass%'").fetchone()[0]
+        self.assertAlmostEqual(stock.overview(self.cfg, self.conn)["papers"][0]["roll"]["remaining_mm"], before - length)
+        self.assertEqual(manual.release_state(self.cfg, manual.load_job(self.cfg, b["id"]))[0]["status"], "gedruckt")
+        # a reprint of an event print goes into the normal queue, and keeps the photo
+        iid = self.conn.execute("SELECT item_id FROM items WHERE order_id=?", (f"manuell-{a['id']}",)).fetchone()[0]
+        self.conn.execute("BEGIN")
+        runner.create_reprint(self.conn, iid)
+        self.conn.execute("COMMIT")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM items WHERE status='queued'").fetchone()[0], 1)
+        with self.assertRaises(manual.ManualError):
+            manual.delete_job(self.cfg, self.conn, a["id"])
+
+    def test_single_sheets_checks_release_and_sheet_stock(self):
+        from autoprint import manual, stock
+        job = manual.new_job(self.cfg, "A4")
+        p = self.photo(job, px=(1200, 1800))
+        job = manual.plan_photo(self.cfg, job["id"], p["id"], {"kind": "sheet", "w": 100, "h": 150, "copies": 3,
+                                                               "format": "a4", "paper": "hfa-photorag-308"})
+        self.assertEqual([len(s["items"]) for s in job["sheets"]], [2, 1])   # two 10x15 per A4, the third on a new sheet
+        pg = manual.check(self.cfg, job)[0]["page"]
+        self.assertEqual((pg["w"], pg["h"]), (210, 297))
+        # bleed + crop marks (8 mm gap: 1 + 1 + 2 mm) inside the 3 mm the printer cannot print, the bottom 23 mm
+        self.assertEqual((pg["x0"], pg["y0"], pg["x1"], pg["y1"]), (3 + 4, 3 + 4, 210 - 3 - 4, 297 - 23 - 4))
+        sheets = job["sheets"]
+        sheets[0]["items"][1].update(x=sheets[0]["items"][0]["x"], y=sheets[0]["items"][0]["y"] + 50)  # overlap
+        sheets[1]["items"][0]["y"] = 200                                         # into the bottom margin
+        job = manual.update(self.cfg, job["id"], {"sheets": sheets, "layout_rev": job["layout_rev"]})
+        check = manual.check(self.cfg, job)
+        self.assertIn("Zwei Drucke überlappen", check[0]["errors"])
+        self.assertTrue(any("bedruckbaren" in e for e in check[1]["errors"]))
+        with self.assertRaises(manual.Conflict):                                 # another device changed it meanwhile
+            manual.update(self.cfg, job["id"], {"sheets": sheets, "layout_rev": job["layout_rev"] - 1})
+        with self.assertRaises(manual.ManualError):
+            manual.release_sheets(self.cfg, job["id"], [sheets[0]["id"]])
+        job = manual.arrange(self.cfg, job["id"])
+        self.assertEqual([len(s["items"]) for s in job["sheets"]], [2, 1])
+        self.assertTrue(all(not c["errors"] for c in manual.check(self.cfg, job)))
+        ids = [s["id"] for s in job["sheets"]]
+        manual.release_sheets(self.cfg, job["id"], ids)
+        with self.assertRaises(manual.ManualError):
+            manual.release_sheets(self.cfg, job["id"], ids[:1])                  # already waiting at the printer
+        waiting = self.station()["waiting"]
+        self.assertEqual([e["sheet_no"] for e in waiting], [1, 2])               # in the order released
+        self.assertIn("nicht eingetragen", waiting[0]["stock"])                  # no A4 PhotoRag entered yet
+        with self.assertRaises(manual.ManualError):
+            manual.confirm(self.cfg, self.conn, waiting[0]["id"])
+        stock.set_sheets(self.cfg, self.conn, "hfa-photorag-308", "a4", 1)
+        with mock.patch.object(backends, "send", wraps=backends.send) as send:
+            manual.confirm(self.cfg, self.conn, waiting[0]["id"])
+            manual.print_entry(self.cfg, self.conn, waiting[0]["id"])
+        self.assertTrue(send.call_args.kwargs["sheet"])
+        self.assertFalse(send.call_args.kwargs["borderless"])
+        batch = self.conn.execute("SELECT * FROM batches").fetchone()
+        self.assertEqual((batch["paper_id"], batch["status"]), ("hfa-photorag-308", "sent"))
+        self.assertEqual(len(json.loads(batch["layout"])["items"]), 2)
+        self.assertIn("Nur noch 0 Blatt", self.station()["waiting"][0]["stock"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0], 1)
+        self.assertEqual(manual.loaded_paper(self.cfg, self.conn), "canon-pro-luster")   # a sheet leaves the roll
+
+    def test_failed_send_never_enters_the_queue(self):
+        from autoprint import manual
+        job = manual.new_job(self.cfg, "x")
+        p = self.photo(job)
+        manual.plan_photo(self.cfg, job["id"], p["id"], {"kind": "roll", "w": 100, "h": 150, "paper": "canon-pro-luster"})
+        manual.release_roll(self.cfg, "canon-pro-luster")
+        [e] = self.station()["waiting"]
+        manual.confirm(self.cfg, self.conn, e["id"])
+        with mock.patch.object(backends, "send", side_effect=backends.SendFailed("weg", safe_to_retry=False)):
+            with self.assertRaises(manual.ManualError):
+                manual.print_entry(self.cfg, self.conn, e["id"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM items").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT status FROM batches").fetchone()[0], "unknown")
+        self.assertEqual(manual.release_state(self.cfg, manual.load_job(self.cfg, job["id"]))[0]["status"], "unklar")
+        self.assertEqual(manual.station_action(self.cfg, self.conn, e["id"], "done"), "Als gedruckt bestätigt")
+        self.assertEqual(self.station()["done"][0]["status"], "gedruckt")
+        # a failure that is safe to retry: back to waiting, then into the pool again from the online side
+        manual.plan_photo(self.cfg, job["id"], p["id"], {"kind": "roll", "w": 100, "h": 150, "paper": "canon-pro-luster"})
+        eid = manual.release_roll(self.cfg, "canon-pro-luster")
+        [e] = self.station()["waiting"]
+        manual.confirm(self.cfg, self.conn, e["id"])
+        with mock.patch.object(backends, "send", side_effect=backends.SendFailed("Drucker aus", safe_to_retry=True)):
+            with self.assertRaises(manual.ManualError):
+                manual.print_entry(self.cfg, self.conn, e["id"])
+        with self.assertRaises(manual.ManualError):
+            manual.station_action(self.cfg, self.conn, e["id"], "cancel")       # not waiting: retry or give back online
+        job = manual.back_to_pool(self.cfg, job["id"], eid)
+        self.assertEqual([p_["release"] for p_ in job["pool"] if p_["photo"] == p["id"]][-1], None)
+
+    def test_print_runs_wait_for_the_roll(self):
+        from autoprint import stock
+        self.add_order(w=300, h=400)
+        stock.set_roll(self.cfg, self.conn, "canon-pro-luster", 1200)        # 1.2 m: the run would cut into the reserve
+        message = runner.run_once(self.cfg, self.conn)
+        self.assertIn("Wartet auf Papier", message)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT status FROM items").fetchone()[0], "queued")
+        self.assertIn("Reserve", stock.blocked(self.conn)["message"])
+        self.assertIn("Wartet auf Papier", runner.run_once(self.cfg, self.conn))   # tries again at every tick
+        stock.set_roll(self.cfg, self.conn, "canon-pro-luster", 900, checked=True)  # someone measured 90 cm
+        self.assertIsNone(stock.blocked(self.conn))
+        message = runner.run_once(self.cfg, self.conn)
+        self.assertIn("Batch", message)
+        roll = stock.overview(self.cfg, self.conn)["papers"][0]["roll"]
+        length = self.conn.execute("SELECT length_mm FROM batches").fetchone()[0]
+        self.assertAlmostEqual(roll["remaining_mm"], 900 - length)
+        self.assertIsNone(roll["checked_mm"])                                 # a check is good for one print
+        self.add_order(w=100, h=150)
+        self.assertIn("Wartet auf Papier", runner.run_once(self.cfg, self.conn))
+        stock.set_roll(self.cfg, self.conn, "canon-pro-luster", 30_000, new_roll=True)
+        self.assertIn("Batch", runner.run_once(self.cfg, self.conn))
+        self.conn.execute("DELETE FROM stock")                                 # never entered: nothing printed
+        self.add_order(w=100, h=150)
+        self.assertIn("nicht eingetragen", runner.run_once(self.cfg, self.conn))
+
+    def test_stock_from_the_admin_and_the_command_line(self):
+        from autoprint import stock
+        stock.request(self.cfg, {"kind": "roll", "paper": "hfa-photorag-308", "mm": 15000, "new_roll": True, "by": "Admin"})
+        stock.request(self.cfg, {"kind": "sheets", "paper": "hfa-photorag-308", "format": "a3plus", "count": 20, "add": True})
+        with self.assertRaises(stock.StockError):
+            stock.request(self.cfg, {"kind": "roll", "paper": "gibts-nicht", "mm": 1})
+        self.assertEqual(len(stock.pending(self.cfg)), 2)
+        runner.run_once(self.cfg, self.conn)
+        self.assertEqual(stock.pending(self.cfg), [])
+        rag = next(p for p in stock.published(self.cfg)["papers"] if p["paper"] == "hfa-photorag-308")
+        self.assertEqual((rag["roll"]["remaining_mm"], rag["sheets"][0]["count"]), (15000, 20))
+        self.assertEqual(cli.main(["--config", str(self.dir / "config.toml"), "stock", "--sheets", "hfa-photorag-308",
+                                   "a3plus", "-5", "--add"]), 0)
+        self.assertEqual(stock.overview(self.cfg, self.conn)["papers"][1]["sheets"][0]["count"], 15)
+        log = self.conn.execute("SELECT reason FROM stock_log ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+        self.assertEqual(log, "Blätter dazu")
+
+    def test_borderless(self):
+        from autoprint import manual, stock
+        job = manual.new_job(self.cfg, "Randlos")
+        p = self.photo(job, px=(3000, 2000))
+        job = manual.plan_photo(self.cfg, job["id"], p["id"], {"kind": "sheet", "w": 210, "h": 297, "format": "a4",
+                                                               "paper": "canon-pro-luster", "borderless": True})
+        pg = manual.check(self.cfg, job)[0]["page"]
+        self.assertEqual((pg["x0"], pg["y0"], pg["x1"], pg["y1"], pg["borderless"]), (0, 0, 210, 297, True))
+        with self.assertRaises(manual.ManualError):                         # borderless on the roll: one side = roll width
+            manual.plan_photo(self.cfg, job["id"], p["id"], {"kind": "roll", "w": 300, "h": 400, "borderless": True,
+                                                            "paper": "canon-pro-luster"})
+        manual.plan_photo(self.cfg, job["id"], p["id"], {"kind": "roll", "w": 610, "h": 400, "borderless": True,
+                                                        "paper": "canon-pro-luster"})
+        manual.release_roll(self.cfg, "canon-pro-luster")
+        with mock.patch.object(backends, "send", wraps=backends.send) as send:
+            self.print_all()
+        self.assertTrue(send.call_args.kwargs["borderless"])
+        batch = self.conn.execute("SELECT * FROM batches").fetchone()
+        self.assertEqual(batch["length_mm"], 400)
+        self.assertAlmostEqual(stock.overview(self.cfg, self.conn)["papers"][0]["roll"]["remaining_mm"], 100_000 - 400)
+
+    def test_guests_hand_in_photos(self):
+        import io
+        from autoprint import manual
+        job = manual.new_job(self.cfg, "Fest")
+        with self.assertRaises(manual.ManualError):
+            manual.job_by_code(self.cfg, "ABCDEF")
+        job = manual.set_submit(self.cfg, job["id"], {"open": True, "sizes": [[150, 100]], "papers": ["canon-pro-luster"]})
+        code = job["submit"]["code"]
+        info = manual.guest_info(self.cfg, manual.job_by_code(self.cfg, code.lower()))
+        self.assertEqual((info["sizes"], [p["id"] for p in info["papers"]]), ([[100, 150]], ["canon-pro-luster"]))
+        with self.assertRaises(manual.ManualError):
+            manual.new_submission(self.cfg, code, "  ")
+        sub = manual.new_submission(self.cfg, code, "Anna", "für Oma")
+        buf = io.BytesIO()
+        Image.new("RGB", (1500, 1000)).save(buf, "JPEG")
+        data = buf.getvalue()
+        with self.assertRaises(manual.ManualError):
+            manual.add_guest_photo(self.cfg, code, sub["id"], "a.jpg", io.BytesIO(data), len(data), 200, 300, "canon-pro-luster")
+        with self.assertRaises(manual.ManualError):
+            manual.add_guest_photo(self.cfg, code, sub["id"], "a.jpg", io.BytesIO(data), len(data), 100, 150, "hfa-photorag-308")
+        manual.add_guest_photo(self.cfg, code, sub["id"], "a.jpg", io.BytesIO(data), len(data), 100, 150,
+                               "canon-pro-luster", copies=3)
+        job, problems = manual.plan_submissions(self.cfg, job["id"])
+        self.assertEqual(problems, [])
+        self.assertEqual([(p["copies"], p["paper"]) for p in job["pool"]], [(3, "canon-pro-luster")])
+        self.assertEqual(manual.plan_submissions(self.cfg, job["id"])[0]["pool"], job["pool"])   # only once
+        manual.set_submit(self.cfg, job["id"], {"open": False})
+        with self.assertRaises(manual.ManualError):
+            manual.new_submission(self.cfg, code, "Ben")
+        job = manual.remove_submission(self.cfg, job["id"], sub["id"])
+        self.assertEqual((job["photos"], job["pool"]), ([], []))
+
+    def test_preview_and_cleanup(self):
+        from autoprint import cleanup, manual
+        job = manual.new_job(self.cfg, "Vorschau")
+        p = self.photo(job)
+        job = manual.plan_photo(self.cfg, job["id"], p["id"], {"kind": "sheet", "w": 130, "h": 180, "format": "a4",
+                                                               "paper": "canon-pro-luster"})
+        pdf = manual.preview(self.cfg, job["id"], job["sheets"][0]["id"])
+        self.assertTrue(pdf.is_file())
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0], 0)
+        old = time.time() - 70 * 86400
+        os.utime(self.cfg.paths.manual / job["id"] / "job.json", (old, old))
+        cleanup.run(self.cfg, self.conn)
+        self.assertFalse((self.cfg.paths.manual / job["id"]).exists())
+
+    def test_too_big_and_bad_files(self):
+        import io
+        from autoprint import manual
+        job = manual.new_job(self.cfg, "x")
+        p = self.photo(job)
+        with self.assertRaises(manual.ManualError):
+            manual.plan_photo(self.cfg, job["id"], p["id"], {"kind": "sheet", "w": 300, "h": 400, "format": "a4",
+                                                            "paper": "canon-pro-luster"})
+        with self.assertRaises(manual.ManualError):
+            manual.plan_photo(self.cfg, job["id"], p["id"], {"kind": "roll", "w": 700, "h": 900, "paper": "canon-pro-luster"})
+        self.assertEqual(manual.load_job(self.cfg, job["id"])["pool"], [])
+        with self.assertRaises(manual.ManualError):
+            manual.add_photo(self.cfg, job["id"], "x.jpg", io.BytesIO(b"kaputt"), 6)
+        with self.assertRaises(manual.ManualError):
+            manual.add_photo(self.cfg, job["id"], "x.exe", io.BytesIO(b"MZ"), 2)
+        with self.assertRaises(manual.ManualError):
+            manual.load_job(self.cfg, "../../etc")
 
 
 class PlannerTests(PipelineTestBase):

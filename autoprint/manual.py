@@ -1,0 +1,1624 @@
+"""Events and other prints outside the shop («Anlässe»).
+
+Online (the admin of the shop, later the hosted tool):
+- A job (e.g. one event) collects photos: uploaded by admins, or handed in by guests with the
+  event's code from their own phones (submissions). Each photo gets a size, a paper, a count and
+  whether it goes on the roll or on a single sheet, every photo its own.
+- Roll prints go into the roll pool. They wait until the print master starts a roll print for a
+  paper; then all waiting roll prints of that paper, from all jobs, are arranged together
+  automatically (nesting), so the roll is used as well as possible.
+- Single sheets (A4 … A1, own sizes, borderless) are laid out on a snap grid, by hand or
+  automatically, and released one by one by the print master.
+
+At the printer (printer PC, «Druckstation» in its interface):
+- Released work arrives through the shared folder. The station shows exactly what will be
+  printed (photos, sizes, who, paper) and what to load (which roll, which sheet), and prints only
+  after someone there confirms it. The result goes back to the online tool.
+
+Files, one writer each (Google Drive must never merge two writers):
+  shared  manuell/<job>/            job.json, originals, previews       written online
+  shared  steuerung/manuell/<id>.json  released work («Freigabe»)       written online
+  shared  status/manuell/<id>.json  what became of it                   written by the printer PC
+  local   druckstation.json         the queue at the printer            printer PC
+
+Printed prints go straight into a batch (batched -> printed), never into the queue of the
+automatic print runs; if sending fails they are removed again.
+
+All lengths in mm. A print on a sheet: x, y = top left of its trim box from the top left of the
+page; w, h = its size in the photo's orientation; rot = turned by 90° on the page.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+from . import backends, colorpipe, db, planner, render, runner, stock
+from .config import Config
+from .nesting import DoesNotFit, Packing, Placement, Rect, pack
+from .planner import Plan, loaded_paper
+
+log = logging.getLogger("autoprint")
+
+ALLOWED = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+MAX_UPLOAD_BYTES = 400 * 1024 * 1024
+GUEST_MAX_BYTES = 80 * 1024 * 1024
+GUEST_MAX_FILES = 40           # per submission
+GUEST_MAX_COPIES = 20
+MAX_PHOTOS = 1000
+MAX_ITEMS = 500
+MAX_SHEETS = 100
+THUMB_PX = 900
+JOB_ID = re.compile(r"^\d{6}-[a-z0-9]{4}$")
+SHEET_ID = re.compile(r"^b\d+$")
+ENTRY_ID = re.compile(r"^M[0-9a-f]{14}$")
+CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+EPS = 0.05
+OPEN, ACTIVE = ("wartet",), ("bestätigt", "druckt")
+FINISHED = ("gedruckt", "fehler", "unklar", "abgebrochen")
+
+
+class ManualError(ValueError):
+    pass
+
+
+class Conflict(ManualError):
+    """The layout was changed meanwhile (another device, a submission): reload."""
+
+
+# ---------------------------------------------------------------- locking and storage
+
+@contextmanager
+def _file_lock(path: Path, timeout: float = 20.0):
+    lock = path.parent / (path.name + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > 60:      # left behind by a crash
+                    lock.unlink(missing_ok=True)
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.monotonic() > deadline:
+                raise ManualError("Gerade beschäftigt, bitte nochmals versuchen") from None
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path, default=None):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def _dir(cfg: Config, job_id: str) -> Path:
+    if not JOB_ID.match(str(job_id)):
+        raise ManualError("Unbekannter Auftrag")
+    return cfg.paths.manual / job_id
+
+
+def _first_paper(cfg: Config) -> str:
+    return cfg.printer.default_paper if cfg.printer.default_paper in cfg.papers else next(iter(cfg.papers))
+
+
+def _first_format(cfg: Config) -> str | None:
+    spec = cfg.model.sheets if cfg.model else None
+    return spec.formats[0].id if spec and spec.formats else None
+
+
+def _normalize(cfg: Config, job: dict) -> dict:
+    """Fill in what older job files lack."""
+    job.setdefault("layout_rev", 0)
+    job.setdefault("options", {"marks": True, "labels": True, "gutter_mm": cfg.layout.gutter_mm, "snap_mm": 5})
+    job.setdefault("photos", [])
+    job.setdefault("pool", [])
+    job.setdefault("sheets", [])
+    job.setdefault("submissions", [])
+    job.setdefault("releases", [])
+    job.setdefault("previews", [])
+    job.setdefault("submit", {})
+    job["submit"] = {"open": False, "code": None, "papers": None, "sizes": None, "kind": "roll", **job["submit"]}
+    for key in ("next_sheet", "next_pool"):
+        job.setdefault(key, 1)
+    job.setdefault("next_photo", 1 + max((int(p["id"][1:]) for p in job["photos"]), default=0))
+    medium = job.get("medium") or {}
+    job["medium"] = {"kind": "sheet", "paper": None, "format": medium.get("format") or _first_format(cfg),
+                     "width_mm": medium.get("width_mm"), "height_mm": medium.get("height_mm"), "length_mm": None,
+                     "borderless": bool(medium.get("borderless"))}
+    sheets = []
+    for s in job["sheets"]:
+        m = s.get("medium") or {}
+        if m.get("kind") != "sheet":              # roll sections of older versions: back into the pool
+            continue
+        m.setdefault("borderless", False)
+        if m.get("paper") not in cfg.papers:
+            m["paper"] = _first_paper(cfg)
+        sheets.append({"id": s.get("id") or f"b{job['next_sheet']}", "medium": m, "items": s.get("items", [])})
+    job["sheets"] = sheets
+    for s in sheets:
+        job["next_sheet"] = max(job["next_sheet"], int(s["id"][1:]) + 1)
+    return job
+
+
+def load_job(cfg: Config, job_id: str) -> dict:
+    path = _dir(cfg, job_id) / "job.json"
+    if not path.is_file():
+        raise ManualError("Auftrag nicht gefunden")
+    return _normalize(cfg, json.loads(path.read_text(encoding="utf-8")))
+
+
+def save_job(cfg: Config, job: dict) -> None:
+    job["updated_at"] = db.now_iso()
+    _write_json(_dir(cfg, job["id"]) / "job.json", job)
+
+
+@contextmanager
+def editing(cfg: Config, job_id: str, layout: bool = False):
+    """Read, change and save a job under its lock. layout: sheets or pool change (pages reload)."""
+    with _file_lock(_dir(cfg, job_id) / "job.json"):
+        job = load_job(cfg, job_id)
+        yield job
+        if layout:
+            job["layout_rev"] += 1
+        save_job(cfg, job)
+
+
+def _new_sheet(job: dict, medium: dict) -> dict:
+    sheet = {"id": f"b{job['next_sheet']}", "medium": {**medium, "kind": "sheet"}, "items": []}
+    job["next_sheet"] += 1
+    return sheet
+
+
+def new_job(cfg: Config, name: str) -> dict:
+    name = " ".join(str(name or "").split())[:80] or "Anlass"
+    cfg.paths.manual.mkdir(parents=True, exist_ok=True)
+    while True:
+        job_id = datetime.now().strftime("%y%m%d") + "-" + "".join(
+            secrets.choice("abcdefghijkmnpqrstuvwxyz23456789") for _ in range(4))
+        try:
+            (cfg.paths.manual / job_id).mkdir()
+            break
+        except FileExistsError:
+            continue
+    job = _normalize(cfg, {"id": job_id, "name": name, "created_at": db.now_iso(), "updated_at": db.now_iso()})
+    save_job(cfg, job)
+    log.info("Anlass %s angelegt: %s", job_id, name)
+    return job
+
+
+def list_jobs(cfg: Config) -> list[dict]:
+    out = []
+    if cfg.paths.manual.is_dir():
+        for folder in cfg.paths.manual.iterdir():
+            if JOB_ID.match(folder.name) and (folder / "job.json").is_file():
+                try:
+                    job = load_job(cfg, folder.name)
+                except (ValueError, OSError):
+                    continue
+                out.append({"id": job["id"], "name": job["name"], "updated_at": job["updated_at"],
+                            "photos": len(job["photos"]), "pool": sum(1 for p in job["pool"] if not p.get("release")),
+                            "sheets": len(job["sheets"]), "open": job["submit"]["open"]})
+    return sorted(out, key=lambda j: j["updated_at"], reverse=True)
+
+
+def delete_job(cfg: Config, conn: sqlite3.Connection | None, job_id: str) -> None:
+    folder = _dir(cfg, job_id)
+    job = load_job(cfg, job_id)
+    res = results(cfg)
+    if any(res.get(r["id"], {}).get("status") not in FINISHED for r in job["releases"]):
+        raise ManualError("Freigegebene Drucke dieses Anlasses sind noch nicht fertig")
+    if conn is not None:
+        waiting = conn.execute("SELECT COUNT(*) FROM items WHERE status IN ('queued','batched','held')"
+                               " AND image_path LIKE ?", (str(folder) + os.sep + "%",)).fetchone()[0]
+        if waiting:
+            raise ManualError("Ein Nachdruck aus diesem Anlass wartet noch: erst danach löschen")
+    shutil.rmtree(folder, ignore_errors=True)
+    log.info("Anlass %s gelöscht", job_id)
+
+
+# ---------------------------------------------------------------- photos
+
+def _store_photo(cfg: Config, job_id: str, filename: str, stream, length: int, max_bytes: int) -> dict:
+    """Write an upload into the job folder and make its preview; returns the photo (not yet in the job)."""
+    ext = Path(str(filename)).suffix.lower()
+    if ext not in ALLOWED:
+        raise ManualError(f"{filename}: nur JPEG, PNG oder TIFF")
+    if not 0 < length <= max_bytes:
+        raise ManualError(f"{filename}: Datei leer oder grösser als {max_bytes // (1024 * 1024)} MB")
+    with editing(cfg, job_id) as job:                 # reserve the number under the lock
+        if len(job["photos"]) >= MAX_PHOTOS:
+            raise ManualError(f"Höchstens {MAX_PHOTOS} Fotos pro Anlass")
+        pid = f"p{job['next_photo']}"
+        job["next_photo"] += 1
+    folder = _dir(cfg, job_id)
+    path, tmp = folder / f"{pid}{ext}", folder / f"{pid}.upload"
+    left = length
+    with tmp.open("wb") as fh:
+        while left > 0:
+            chunk = stream.read(min(left, 1 << 20))
+            if not chunk:
+                break
+            fh.write(chunk)
+            left -= len(chunk)
+    if left:
+        tmp.unlink(missing_ok=True)
+        raise ManualError(f"{filename}: Upload abgebrochen")
+    try:
+        img, _icc = colorpipe.load(tmp)                    # also refuses CMYK without a profile
+        px_w, px_h = img.size
+        thumb = img.convert("RGB")
+        thumb.thumbnail((THUMB_PX, THUMB_PX))
+        thumb.save(folder / f"{pid}_thumb.jpg", "JPEG", quality=82)
+        img.close()
+    except Exception as exc:  # noqa: BLE001 - Pillow raises many types for broken files
+        tmp.unlink(missing_ok=True)
+        raise ManualError(f"{filename}: Bild lässt sich nicht öffnen ({exc})") from None
+    os.replace(tmp, path)
+    return {"id": pid, "file": path.name, "name": Path(str(filename)).name[:120], "px_w": px_w, "px_h": px_h}
+
+
+def add_photo(cfg: Config, job_id: str, filename: str, stream, length: int) -> dict:
+    photo = _store_photo(cfg, job_id, filename, stream, length, MAX_UPLOAD_BYTES)
+    with editing(cfg, job_id) as job:
+        job["photos"].append(photo)
+    return photo
+
+
+def remove_photo(cfg: Config, job_id: str, photo_id: str) -> dict:
+    with editing(cfg, job_id, layout=True) as job:
+        photo = _photo(job, photo_id)
+        if any(p["photo"] == photo_id and p.get("release") for p in job["pool"]):
+            raise ManualError("Das Foto ist für einen Rollendruck freigegeben")
+        job["photos"] = [p for p in job["photos"] if p["id"] != photo_id]
+        job["pool"] = [p for p in job["pool"] if p["photo"] != photo_id]
+        for s in job["sheets"]:
+            s["items"] = [i for i in s["items"] if i["photo"] != photo_id]
+        for sub in job["submissions"]:
+            sub["photos"] = [p for p in sub["photos"] if p != photo_id]
+    _delete_files(cfg, job, [photo])
+    return job
+
+
+def _delete_files(cfg: Config, job: dict, photos: list[dict]) -> None:
+    """Photos of released work stay on disk until the job is deleted (printing, reprints)."""
+    folder = _dir(cfg, job["id"])
+    keep = {p for r in job["releases"] for p in r.get("photos", [])}
+    for photo in photos:
+        if photo["id"] not in keep:
+            (folder / f"{photo['id']}_thumb.jpg").unlink(missing_ok=True)
+            (folder / photo["file"]).unlink(missing_ok=True)
+
+
+def _photo(job: dict, photo_id: str) -> dict:
+    for p in job["photos"]:
+        if p["id"] == photo_id:
+            return p
+    raise ManualError("Foto nicht gefunden")
+
+
+def thumb_path(cfg: Config, job_id: str, photo_id: str) -> Path:
+    if not re.match(r"^p\d+$", str(photo_id)):
+        raise ManualError("Foto nicht gefunden")
+    return _dir(cfg, job_id) / f"{photo_id}_thumb.jpg"
+
+
+def effective_dpi(photo: dict, item: dict) -> float:
+    dpi_w, dpi_h = photo["px_w"] / (item["w"] / 25.4), photo["px_h"] / (item["h"] / 25.4)
+    return min(dpi_w, dpi_h) if item.get("fit", "fill") == "fill" else max(dpi_w, dpi_h)
+
+
+def _num(value, low: float, high: float, what: str) -> float:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise ManualError(f"{what}: bitte eine Zahl") from None
+    if not math.isfinite(v) or not low <= v <= high:
+        raise ManualError(f"{what}: {low:g} bis {high:g}")
+    return round(v, 1)
+
+
+def _oriented(photo: dict, w, h) -> tuple[float, float]:
+    """The size turned to the photo's orientation (a landscape photo gets a landscape print)."""
+    w, h = _num(w, 10, 3000, "Breite"), _num(h, 10, 3000, "Höhe")
+    if (photo["px_w"] > photo["px_h"]) != (w > h) and w != h and photo["px_w"] != photo["px_h"]:
+        w, h = h, w
+    return w, h
+
+
+# ---------------------------------------------------------------- roll: the pool
+
+def borderless_ok(cfg: Config, medium: dict) -> bool:
+    """Can the printer print this medium borderless (printer.toml)?"""
+    if not cfg.model:
+        return False
+    if medium["kind"] == "sheet":
+        return bool(cfg.model.sheets and cfg.model.sheets.borderless)
+    paper = cfg.papers.get(medium.get("paper"))
+    return bool(paper) and paper.roll and any(abs(paper.roll_width_mm - w) < 0.5 for w in cfg.model.borderless_roll_widths_mm)
+
+
+def _check_roll_item(cfg: Config, item: dict) -> None:
+    paper = cfg.paper(item["paper"])
+    lay = cfg.layout
+    if not paper.roll:
+        raise ManualError(f"{paper.name} gibt es nur als Einzelblatt, nicht auf der Rolle")
+    if item.get("borderless"):
+        if not borderless_ok(cfg, {"kind": "roll", "paper": paper.id}):
+            raise ManualError(f"Randlos geht nicht auf einer Rolle von {paper.roll_width_mm:g} mm (printer.toml)")
+        if not any(abs(s - paper.roll_width_mm) < 0.5 for s in (item["w"], item["h"])):
+            raise ManualError(f"Randlos auf der Rolle: eine Seite muss {paper.roll_width_mm:g} mm sein (Rollenbreite)")
+        return
+    usable = paper.roll_width_mm - 2 * lay.side_margin_mm
+    if min(item["w"], item["h"]) > usable:
+        raise ManualError(f"{item['w']:g}×{item['h']:g} mm passt nicht auf die Rolle {paper.name} (nutzbar {usable:g} mm)")
+    if max(item["w"], item["h"]) > lay.max_length_mm - lay.lead_margin_mm - lay.trail_margin_mm:
+        raise ManualError("Länger als ein Rollenbogen sein darf")
+
+
+def add_to_pool(cfg: Config, job: dict, photo: dict, w, h, paper: str, fit: str = "fill", copies=1,
+                borderless: bool = False) -> dict:
+    if paper not in cfg.papers:
+        raise ManualError("Unbekanntes Papier")
+    w, h = _oriented(photo, w, h)
+    item = {"id": f"r{job['next_pool']}", "photo": photo["id"], "w": w, "h": h, "paper": paper,
+            "fit": "fit" if fit == "fit" else "fill", "copies": int(_num(copies, 1, 100, "Anzahl")),
+            "borderless": bool(borderless), "release": None, "at": db.now_iso()}
+    _check_roll_item(cfg, item)
+    job["next_pool"] += 1
+    job["pool"].append(item)
+    return item
+
+
+# ---------------------------------------------------------------- single sheets
+
+def page(cfg: Config, medium: dict, options: dict, items=()) -> dict:
+    """Size of the page and the area the trim boxes may use.
+
+    Single sheet: the format, inside what the printer cannot print, with room for bleed, crop
+    marks and labels. Roll (only borderless prints at the printer): as wide as the roll, as long
+    as the prints. Borderless: the whole page, no marks and no labels."""
+    lay = cfg.layout
+    paper = cfg.paper(medium["paper"])
+    borderless = bool(medium.get("borderless"))
+    if medium["kind"] == "sheet":
+        spec = cfg.model.sheets if cfg.model else None
+        if spec is None:
+            raise ManualError("Dieser Drucker hat keine Einzelblätter (printer.toml [sheets])")
+        fmt = spec.format(medium.get("format") or "")
+        w, h = (fmt.width_mm, fmt.height_mm) if fmt else (float(medium["width_mm"]), float(medium["height_mm"]))
+        name = fmt.name if fmt else f"{w:g}×{h:g} mm"
+        if borderless:
+            x0, y0, x1, y1 = 0.0, 0.0, w, h
+        else:
+            edge, below = _edge_room(cfg, options)
+            x0, y0 = spec.side_margin_mm + edge, spec.top_margin_mm + edge
+            x1, y1 = w - spec.side_margin_mm - edge, h - spec.bottom_margin_mm - below
+        out = {"kind": "sheet", "w": w, "h": h, "x0": x0, "y0": y0, "x1": x1, "y1": y1, "limit": y1, "name": name}
+    else:
+        w = paper.roll_width_mm
+        side, lead, trail = (0.0, 0.0, 0.0) if borderless else (lay.side_margin_mm, lay.lead_margin_mm, lay.trail_margin_mm)
+        bottom = max((_rect(i)[1] + _rect(i)[3] for i in items), default=lead)
+        h = medium.get("length_mm") or max(lay.min_length_mm if not borderless else 0, bottom + trail)
+        limit = lay.max_length_mm - trail
+        out = {"kind": "roll", "w": w, "h": h, "x0": side, "y0": lead, "x1": w - side, "y1": limit,
+               "limit": limit, "name": "Rolle"}
+    out.update(paper=paper.id, paper_name=paper.name, borderless=borderless,
+               label=f"{out['name']}{' randlos' if borderless else ''} · {paper.name}")
+    return out
+
+
+def _edge_room(cfg: Config, options: dict) -> tuple[float, float]:
+    """Room a print needs outside its trim box on a single sheet, whose edges the printer cannot
+    print: bleed and crop marks on every side, and below also the label."""
+    bleed = cfg.layout.bleed_mm
+    off, length, label_pt = render.gap_geometry(options["gutter_mm"], bleed, cfg.layout.label_pt)
+    edge = off + length if options["marks"] else bleed
+    below = edge
+    if options["labels"] and label_pt >= 3:
+        below = max(edge, bleed + 2 * render.LABEL_PAD_MM + label_pt * render.PT_MM)
+    return round(edge, 1), round(below, 1)
+
+
+def _rect(item: dict) -> tuple[float, float, float, float]:
+    w, h = (item["h"], item["w"]) if item.get("rot") else (item["w"], item["h"])
+    return item["x"], item["y"], w, h
+
+
+def _gap(a, b) -> float:
+    """Distance between two rectangles (x, y, w, h); negative if they overlap."""
+    dx = max(b[0] - (a[0] + a[2]), a[0] - (b[0] + b[2]))
+    dy = max(b[1] - (a[1] + a[3]), a[1] - (b[1] + b[3]))
+    return max(dx, dy)
+
+
+def _check_sheet(cfg: Config, medium: dict, options: dict, items: list, photos: dict) -> dict:
+    pg = page(cfg, medium, options, items)
+    warn_dpi = float(cfg.raw.get("shop", {}).get("warn_dpi", 200))
+    errors, warnings, flags = [], [], {}
+
+    def flag(iid, level):
+        if flags.get(iid) != "error":
+            flags[iid] = level
+
+    rects = {i["id"]: _rect(i) for i in items}
+    for i in items:
+        x, y, w, h = rects[i["id"]]
+        label = f"{i['w']:g}×{i['h']:g}"
+        photo = photos.get(i["photo"])
+        if not photo:
+            errors.append(f"{label}: Foto fehlt")
+            flag(i["id"], "error")
+            continue
+        if x < pg["x0"] - EPS or y < pg["y0"] - EPS or x + w > pg["x1"] + EPS or y + h > pg["y1"] + EPS:
+            errors.append(f"{photo['name']} ({label}) ragt über den bedruckbaren Bereich")
+            flag(i["id"], "error")
+        dpi = effective_dpi(photo, i)
+        if dpi < warn_dpi:
+            warnings.append(f"{photo['name']} ({label}): nur {dpi:.0f} dpi")
+            flag(i["id"], "warn")
+    marks = (options["marks"] or options["labels"]) and not pg["borderless"]
+    need = options["gutter_mm"] if marks else 2 * cfg.layout.bleed_mm
+    ids = list(rects)
+    for n, a in enumerate(ids):
+        for b in ids[n + 1:]:
+            g = _gap(rects[a], rects[b])
+            if g < -EPS:
+                errors.append("Zwei Drucke überlappen")
+                flag(a, "error"), flag(b, "error")
+            elif g < need - EPS:
+                warnings.append(f"Abstand {max(g, 0):.0f} mm statt {need:g} mm: "
+                                + ("Schnittmarken und Beschriftung stören das Nachbarbild" if marks
+                                   else "Beschnittzugabe überlappt"))
+                flag(a, "warn"), flag(b, "warn")
+    return {"page": pg, "errors": list(dict.fromkeys(errors)), "warnings": list(dict.fromkeys(warnings)),
+            "flags": flags}
+
+
+def check(cfg: Config, job: dict) -> list[dict]:
+    """Per sheet: errors (block releasing), warnings, a flag per print for the page."""
+    photos = {p["id"]: p for p in job["photos"]}
+    return [{"id": s["id"], **_check_sheet(cfg, s["medium"], job["options"], s["items"], photos)}
+            for s in job["sheets"]]
+
+
+def clean_medium(cfg: Config, m: dict, paper_needed: bool = True) -> dict:
+    """A single-sheet medium from the page."""
+    m = m or {}
+    spec = cfg.model.sheets if cfg.model else None
+    if spec is None:
+        raise ManualError("Dieser Drucker hat keine Einzelblätter")
+    paper = m.get("paper") if m.get("paper") in cfg.papers else None
+    if paper_needed and not paper:
+        raise ManualError("Unbekanntes Papier")
+    out = {"kind": "sheet", "paper": paper, "format": None, "width_mm": None, "height_mm": None,
+           "length_mm": None, "borderless": bool(m.get("borderless"))}
+    if spec.format(m.get("format") or ""):
+        out["format"] = m["format"]
+    else:
+        out["format"] = "custom"
+        out["width_mm"] = _num(m.get("width_mm"), spec.width_min_mm, spec.width_max_mm, "Blattbreite")
+        out["height_mm"] = _num(m.get("height_mm"), 50, spec.length_max_mm, "Blattlänge")
+    if out["borderless"] and not spec.borderless:
+        raise ManualError("Dieser Drucker druckt Einzelblätter nicht randlos (printer.toml)")
+    return out
+
+
+def _released_sheets(cfg: Config, job: dict) -> set[str]:
+    """Sheets released and not failed: new prints do not go there."""
+    res = results(cfg)
+    return {r["sheet_id"] for r in job["releases"]
+            if r["kind"] == "sheet" and res.get(r["id"], {}).get("status") not in ("fehler", "abgebrochen")}
+
+
+def _next_item_id(job: dict) -> str:
+    n = 1 + max((int(i["id"][1:]) for s in job["sheets"] for i in s["items"]), default=0)
+    return f"i{n}"
+
+
+def _snap_up(v: float, origin: float, snap: float) -> float:
+    return origin + math.ceil((v - origin) / snap - 1e-6) * snap
+
+
+def _find_spot(pg: dict, rects: list, w: float, h: float, gap: float, snap: float):
+    """Top-left-most free spot on the snap grid (next to or below the prints already there)."""
+    xs = sorted({pg["x0"]} | {_snap_up(r[0] + r[2] + gap, pg["x0"], snap) for r in rects})
+    ys = sorted({pg["y0"]} | {_snap_up(r[1] + r[3] + gap, pg["y0"], snap) for r in rects})
+    for y in ys:
+        if y + h > pg["limit"] + EPS:
+            break
+        for x in xs:
+            if x + w > pg["x1"] + EPS:
+                break
+            cand = (x, y, w, h)
+            if all(_gap(cand, r) >= gap - EPS for r in rects):
+                return x, y
+    return None
+
+
+def _try_place(cfg: Config, job: dict, sheet: dict, item: dict) -> bool:
+    pg = page(cfg, sheet["medium"], job["options"], sheet["items"])
+    rects = [_rect(i) for i in sheet["items"]]
+    gap = 2 * cfg.layout.bleed_mm if pg["borderless"] else job["options"]["gutter_mm"]
+    for rot in (False, True):
+        pw, ph = (item["h"], item["w"]) if rot else (item["w"], item["h"])
+        spot = _find_spot(pg, rects, pw, ph, gap, job["options"]["snap_mm"])
+        if spot:
+            item.update(x=round(spot[0], 1), y=round(spot[1], 1), rot=rot)
+            sheet["items"].append(item)
+            return True
+    return False
+
+
+def _place(cfg: Config, job: dict, photo: dict, w, h, fit: str, copies, sheet_id: str | None,
+           medium: dict | None = None, item_id: str | None = None) -> list[dict]:
+    """Put a photo on single sheets at the first free spot: the given sheet first, then other sheets
+    of the same medium, then an empty one, else a new sheet. Released sheets are left alone.
+    medium: format, paper and borderless wanted (default: those of the given sheet)."""
+    start = next((s for s in job["sheets"] if s["id"] == sheet_id), None)
+    medium = clean_medium(cfg, medium or (start["medium"] if start else {**job["medium"], "paper": _first_paper(cfg)}))
+    w, h = _oriented(photo, w, h)
+    copies = int(_num(copies, 1, 100, "Anzahl"))
+    busy = _released_sheets(cfg, job)
+    key = json.dumps(medium, sort_keys=True)
+    placed = []
+    for n in range(copies):
+        if sum(len(s["items"]) for s in job["sheets"]) >= MAX_ITEMS:
+            raise ManualError(f"Höchstens {MAX_ITEMS} Drucke auf Einzelblättern")
+        item = {"id": item_id if item_id and n == 0 else _next_item_id(job), "photo": photo["id"], "w": w, "h": h,
+                "x": 0, "y": 0, "rot": False, "fit": "fit" if fit == "fit" else "fill"}
+        order = ([start] if start else []) + [s for s in job["sheets"] if s is not start]
+        same = [s for s in order if json.dumps(s["medium"], sort_keys=True) == key and s["id"] not in busy]
+        if any(_try_place(cfg, job, s, item) for s in same):
+            placed.append(item)
+            continue
+        empty = next((s for s in order if not s["items"] and s["id"] not in busy), None)
+        if empty is not None:
+            old, empty["medium"] = empty["medium"], dict(medium)
+            if _try_place(cfg, job, empty, item):
+                placed.append(item)
+                continue
+            empty["medium"] = old
+        if len(job["sheets"]) >= MAX_SHEETS:
+            raise ManualError(f"Höchstens {MAX_SHEETS} Bogen")
+        new = _new_sheet(job, medium)
+        if not _try_place(cfg, job, new, item):
+            raise ManualError(f"{w:g}×{h:g} mm passt nicht auf {page(cfg, medium, job['options'])['label']}")
+        job["sheets"].append(new)
+        placed.append(item)
+    return placed
+
+
+def _pack_sheets(cfg: Config, medium: dict, options: dict, items: list) -> list:
+    pg = page(cfg, medium, options)
+    gap = 2 * cfg.layout.bleed_mm if pg["borderless"] else options["gutter_mm"]
+    packed = _split_pack([Rect(i["id"], i["w"], i["h"]) for i in items], pg["x1"] - pg["x0"],
+                         pg["limit"] - pg["y0"], gap, pg["label"])
+    return [(p, pg) for p in packed]
+
+
+def _split_pack(rects: list[Rect], width: float, height: float, gap: float, what: str, search: int = 0) -> list[Packing]:
+    """Pack onto as few pages as possible, each at most `height` long."""
+    try:
+        whole = pack(rects, width, gap, True, search)
+        if whole.height <= height + EPS:
+            return [whole]
+    except DoesNotFit:
+        pass
+    remaining = sorted(rects, key=lambda r: (-r.w * r.h, r.id))
+    out = []
+    while remaining:
+        chosen, best = [], None
+        for r in remaining:
+            try:
+                p = pack(chosen + [r], width, gap, True)
+            except DoesNotFit:
+                continue
+            if p.height <= height + EPS:
+                chosen, best = chosen + [r], p
+        if not chosen:
+            raise ManualError(f"{remaining[0].w:g}×{remaining[0].h:g} mm passt nicht auf {what}")
+        if search:
+            better = pack(chosen, width, gap, True, search)
+            best = better if better.height <= height + EPS else best
+        out.append(best)
+        ids = {r.id for r in chosen}
+        remaining = [r for r in remaining if r.id not in ids]
+    return out
+
+
+# ---------------------------------------------------------------- changes from the admin page
+
+def update(cfg: Config, job_id: str, data: dict) -> dict:
+    """Take name, options, the default sheet medium, the sheets and the pool from the page. Photos,
+    submissions and releases belong to the server. data["layout_rev"]: the version the page started from."""
+    with editing(cfg, job_id, layout=True) as job:
+        rev = data.get("layout_rev")
+        if rev is not None and int(rev) != job["layout_rev"]:
+            raise Conflict("Der Anlass wurde inzwischen geändert (anderes Gerät oder neue Einreichung). Neu geladen.")
+        if "name" in data:
+            job["name"] = " ".join(str(data["name"] or "").split())[:80] or job["name"]
+        if "options" in data:
+            o = data["options"] or {}
+            job["options"] = {"marks": bool(o.get("marks", True)), "labels": bool(o.get("labels", True)),
+                              "gutter_mm": _num(o.get("gutter_mm", cfg.layout.gutter_mm), 0, 30, "Abstand"),
+                              "snap_mm": _num(o.get("snap_mm", 5), 0.5, 50, "Raster")}
+        if "medium" in data:
+            job["medium"] = {**clean_medium(cfg, data["medium"], paper_needed=False), "paper": None}
+        photos = {p["id"]: p for p in job["photos"]}
+        if "pool" in data:
+            wanted = {str(p.get("id")): p for p in data["pool"] or []}
+            pool = []
+            for item in job["pool"]:
+                if item.get("release"):
+                    pool.append(item)                 # released: fixed
+                    continue
+                new = wanted.get(item["id"])
+                if new is None:
+                    continue                          # removed on the page
+                changed = {**item, "w": _num(new.get("w", item["w"]), 10, 3000, "Breite"),
+                           "h": _num(new.get("h", item["h"]), 10, 3000, "Höhe"),
+                           "paper": new.get("paper", item["paper"]),
+                           "fit": "fit" if new.get("fit", item["fit"]) == "fit" else "fill",
+                           "copies": int(_num(new.get("copies", item["copies"]), 1, 100, "Anzahl")),
+                           "borderless": bool(new.get("borderless", item["borderless"]))}
+                if changed["paper"] not in cfg.papers:
+                    raise ManualError("Unbekanntes Papier")
+                _check_roll_item(cfg, changed)
+                pool.append(changed)
+            job["pool"] = pool
+        if "sheets" in data:
+            sheets = data["sheets"]
+            if not isinstance(sheets, list) or len(sheets) > MAX_SHEETS:
+                raise ManualError(f"Höchstens {MAX_SHEETS} Bogen")
+            seen_items, seen_sheets, clean = set(), set(), []
+            for s in sheets:
+                s = s or {}
+                sid = str(s.get("id", ""))
+                if not SHEET_ID.match(sid) or sid in seen_sheets:
+                    sid = f"b{job['next_sheet']}"
+                seen_sheets.add(sid)
+                job["next_sheet"] = max(job["next_sheet"], int(sid[1:]) + 1)
+                items = []
+                for i in s.get("items", []):
+                    iid = str(i.get("id", ""))
+                    if not re.match(r"^i\d+$", iid) or iid in seen_items or i.get("photo") not in photos:
+                        continue
+                    seen_items.add(iid)
+                    items.append({"id": iid, "photo": i["photo"],
+                                  "w": _num(i.get("w"), 10, 3000, "Breite"), "h": _num(i.get("h"), 10, 3000, "Höhe"),
+                                  "x": _num(i.get("x"), -5000, 5000, "x"), "y": _num(i.get("y"), -5000, 5000, "y"),
+                                  "rot": bool(i.get("rot")), "fit": "fit" if i.get("fit") == "fit" else "fill"})
+                clean.append({"id": sid, "medium": clean_medium(cfg, s.get("medium")), "items": items})
+            if len(seen_items) > MAX_ITEMS:
+                raise ManualError(f"Höchstens {MAX_ITEMS} Drucke auf Einzelblättern")
+            job["sheets"] = clean
+    return job
+
+
+def plan_photo(cfg: Config, job_id: str, photo_id: str, req: dict) -> dict:
+    """Print a photo: req = {kind: roll|sheet, w, h, paper, fit, copies, borderless, format,
+    width_mm, height_mm (custom sheet), sheet (sheet id to start on)}."""
+    with editing(cfg, job_id, layout=True) as job:
+        _plan(cfg, job, _photo(job, photo_id), req)
+    return job
+
+
+def _plan(cfg: Config, job: dict, photo: dict, req: dict) -> None:
+    if req.get("kind") == "sheet":
+        medium = None
+        if req.get("format") or req.get("paper"):
+            start = next((s for s in job["sheets"] if s["id"] == req.get("sheet")), None)
+            base = start["medium"] if start else job["medium"]
+            medium = {**base, **{k: req[k] for k in ("format", "width_mm", "height_mm", "paper", "borderless")
+                                 if req.get(k) is not None}}
+            if not medium.get("paper"):
+                medium["paper"] = _first_paper(cfg)
+        _place(cfg, job, photo, req["w"], req["h"], req.get("fit", "fill"), req.get("copies", 1), req.get("sheet"), medium)
+    else:
+        add_to_pool(cfg, job, photo, req["w"], req["h"], req.get("paper") or _first_paper(cfg), req.get("fit", "fill"),
+                    req.get("copies", 1), bool(req.get("borderless")))
+
+
+def move_item(cfg: Config, job_id: str, item_id: str, req: dict) -> dict:
+    """Move a print between the pool and the sheets, or to a sheet with another medium."""
+    with editing(cfg, job_id, layout=True) as job:
+        pool_item = next((p for p in job["pool"] if p["id"] == item_id and not p.get("release")), None)
+        sheet = next((s for s in job["sheets"] if any(i["id"] == item_id for i in s["items"])), None)
+        if pool_item:
+            job["pool"].remove(pool_item)
+            src = {**pool_item}
+        elif sheet:
+            src = next(i for i in sheet["items"] if i["id"] == item_id)
+            sheet["items"].remove(src)
+            src = {**src, "copies": 1, "paper": sheet["medium"]["paper"]}
+        else:
+            raise ManualError("Druck nicht gefunden")
+        _plan(cfg, job, _photo(job, src["photo"]), {"w": src["w"], "h": src["h"], "fit": src["fit"],
+                                                    "copies": src.get("copies", 1), "paper": src.get("paper"), **req})
+    return job
+
+
+def arrange(cfg: Config, job_id: str, sheet_id: str | None = None) -> dict:
+    """Arrange the prints of one sheet, or of all sheets that are not released (per medium), with
+    the roll nesting, on as few sheets as possible."""
+    with editing(cfg, job_id, layout=True) as job:
+        if sheet_id is not None:
+            groups = [[s for s in job["sheets"] if s["id"] == sheet_id]]
+            if not groups[0]:
+                raise ManualError("Unbekannter Bogen")
+        else:
+            busy = _released_sheets(cfg, job)
+            by_medium: dict[str, list] = {}
+            for s in job["sheets"]:
+                if s["items"] and s["id"] not in busy:
+                    by_medium.setdefault(json.dumps(s["medium"], sort_keys=True), []).append(s)
+            groups = list(by_medium.values())
+        for group in groups:
+            items = [i for s in group for i in s["items"]]
+            if not items:
+                continue
+            by_id = {i["id"]: i for i in items}
+            packed = _pack_sheets(cfg, group[0]["medium"], job["options"], items)
+            if len(job["sheets"]) - len(group) + len(packed) > MAX_SHEETS:
+                raise ManualError(f"Höchstens {MAX_SHEETS} Bogen")
+            new_sheets = []
+            for n, (p, pg) in enumerate(packed):
+                sheet = {**group[n], "items": []} if n < len(group) else _new_sheet(job, group[0]["medium"])
+                for pl in p.placements:
+                    it = dict(by_id[pl.id])
+                    it.update(x=round(pg["x0"] + pl.x, 1), y=round(pg["y0"] + pl.y, 1), rot=pl.rotated)
+                    sheet["items"].append(it)
+                new_sheets.append(sheet)
+            ids = {s["id"] for s in group}
+            at = job["sheets"].index(group[0])
+            before = sum(1 for s in job["sheets"][:at] if s["id"] not in ids)
+            rest = [s for s in job["sheets"] if s["id"] not in ids]
+            job["sheets"] = rest[:before] + new_sheets + rest[before:]
+    return job
+
+
+# ---------------------------------------------------------------- submissions from guests
+
+def _all_submit(cfg: Config) -> list[dict]:
+    out = []
+    if cfg.paths.manual.is_dir():
+        for folder in cfg.paths.manual.iterdir():
+            f = folder / "job.json"
+            if JOB_ID.match(folder.name) and f.is_file():
+                s = (_read_json(f, {}) or {}).get("submit") or {}
+                if s.get("code"):
+                    out.append({"job": folder.name, "code": s["code"], "open": bool(s.get("open"))})
+    return out
+
+
+def _new_code(cfg: Config) -> str:
+    used = {j["code"] for j in _all_submit(cfg)}
+    while True:
+        code = "".join(secrets.choice(CODE_CHARS) for _ in range(6))
+        if code not in used:
+            return code
+
+
+def shop_sizes(cfg: Config) -> list[list[float]]:
+    sizes = []
+    for s in cfg.raw.get("shop", {}).get("sizes", []):
+        try:
+            a, b = sorted(float(v) for v in str(s).lower().split("x"))
+            sizes.append([a, b])
+        except ValueError:
+            continue
+    return sizes
+
+
+def set_submit(cfg: Config, job_id: str, data: dict) -> dict:
+    with editing(cfg, job_id) as job:
+        s = job["submit"]
+        if "open" in data:
+            s["open"] = bool(data["open"])
+            if s["open"] and not s.get("code"):
+                s["code"] = _new_code(cfg)
+        if data.get("new_code"):
+            s["code"] = _new_code(cfg)
+        if "papers" in data:
+            s["papers"] = [p for p in (data["papers"] or []) if p in cfg.papers] or None
+        if "sizes" in data:
+            sizes = []
+            for pair in (data["sizes"] or [])[:40]:
+                try:
+                    a, b = sorted(_num(v, 10, 3000, "Grösse") for v in pair)
+                except (TypeError, ValueError):
+                    continue
+                sizes.append([a, b])
+            s["sizes"] = sizes or None
+        if "kind" in data:
+            s["kind"] = "sheet" if data["kind"] == "sheet" else "roll"
+    return job
+
+
+def job_by_code(cfg: Config, code: str) -> dict:
+    code = str(code or "").strip().upper()
+    for entry in _all_submit(cfg):
+        if entry["code"] == code and entry["open"]:
+            return load_job(cfg, entry["job"])
+    raise ManualError("Einreichen ist für diesen Code nicht (mehr) offen")
+
+
+def guest_info(cfg: Config, job: dict, offered: list[str] | None = None) -> dict:
+    """offered: the papers for events (the shop decides; default all)."""
+    s = job["submit"]
+    offered = offered if offered is not None else list(cfg.papers)
+    papers = [p for p in (s.get("papers") or offered) if p in offered]
+    return {"name": job["name"], "sizes": s.get("sizes") or shop_sizes(cfg),
+            "papers": [{"id": p, "name": cfg.papers[p].name, "description": cfg.papers[p].description}
+                       for p in papers if p in cfg.papers],
+            "warn_dpi": float(cfg.raw.get("shop", {}).get("warn_dpi", 200)),
+            "max_files": GUEST_MAX_FILES, "max_mb": GUEST_MAX_BYTES // (1024 * 1024), "max_copies": GUEST_MAX_COPIES}
+
+
+def new_submission(cfg: Config, code: str, name: str, note: str = "") -> dict:
+    job = job_by_code(cfg, code)
+    name = " ".join(str(name or "").split())[:60]
+    if not name:
+        raise ManualError("Bitte deinen Namen angeben")
+    sub = {"id": "s" + secrets.token_hex(5), "name": name, "note": " ".join(str(note or "").split())[:300],
+           "at": db.now_iso(), "photos": []}
+    with editing(cfg, job["id"]) as job:
+        if not job["submit"]["open"]:
+            raise ManualError("Einreichen ist geschlossen")
+        if len(job["submissions"]) >= 500:
+            raise ManualError("Zu viele Einreichungen für diesen Anlass")
+        job["submissions"].append(sub)
+    log.info("Anlass %s: Einreichung von %s", job["id"], name)
+    return sub
+
+
+def add_guest_photo(cfg: Config, code: str, sub_id: str, filename: str, stream, length: int,
+                    w, h, paper: str, fit: str = "fill", copies=1, offered: list[str] | None = None) -> dict:
+    job = job_by_code(cfg, code)
+    info = guest_info(cfg, job, offered)
+    sub = next((s for s in job["submissions"] if s["id"] == sub_id), None)
+    if sub is None:
+        raise ManualError("Einreichung nicht gefunden")
+    if len(sub["photos"]) >= GUEST_MAX_FILES:
+        raise ManualError(f"Höchstens {GUEST_MAX_FILES} Fotos pro Einreichung")
+    size = sorted([_num(w, 10, 3000, "Breite"), _num(h, 10, 3000, "Höhe")])
+    if size not in info["sizes"]:
+        raise ManualError("Diese Grösse wird hier nicht angeboten")
+    if paper not in [p["id"] for p in info["papers"]]:
+        raise ManualError("Dieses Papier wird hier nicht angeboten")
+    copies = int(_num(copies, 1, GUEST_MAX_COPIES, "Anzahl"))
+    photo = _store_photo(cfg, job["id"], filename, stream, length, GUEST_MAX_BYTES)
+    photo.update(submission=sub_id, placed=False,
+                 request={"w": size[0], "h": size[1], "paper": paper, "fit": "fit" if fit == "fit" else "fill",
+                          "copies": copies})
+    with editing(cfg, job["id"]) as job:
+        next(s for s in job["submissions"] if s["id"] == sub_id)["photos"].append(photo["id"])
+        job["photos"].append(photo)
+    return photo
+
+
+def plan_submissions(cfg: Config, job_id: str, sub_id: str | None = None) -> tuple[dict, list[str]]:
+    """Put the photos of a submission (or of all) into the roll pool or onto sheets, as requested."""
+    problems = []
+    with editing(cfg, job_id, layout=True) as job:
+        kind = job["submit"]["kind"]
+        for photo in job["photos"]:
+            req = photo.get("request")
+            if not req or photo.get("placed") or (sub_id and photo.get("submission") != sub_id):
+                continue
+            try:
+                _plan(cfg, job, photo, {**req, "kind": kind})
+                photo["placed"] = True
+            except ManualError as exc:
+                problems.append(f"{photo['name']}: {exc}")
+    return job, problems
+
+
+def remove_submission(cfg: Config, job_id: str, sub_id: str) -> dict:
+    with editing(cfg, job_id, layout=True) as job:
+        sub = next((s for s in job["submissions"] if s["id"] == sub_id), None)
+        if sub is None:
+            raise ManualError("Einreichung nicht gefunden")
+        ids = set(sub["photos"])
+        if any(p["photo"] in ids and p.get("release") for p in job["pool"]):
+            raise ManualError("Fotos dieser Einreichung sind schon freigegeben")
+        gone = [p for p in job["photos"] if p["id"] in ids]
+        job["photos"] = [p for p in job["photos"] if p["id"] not in ids]
+        job["pool"] = [p for p in job["pool"] if p["photo"] not in ids]
+        for s in job["sheets"]:
+            s["items"] = [i for i in s["items"] if i["photo"] not in ids]
+        job["submissions"] = [s for s in job["submissions"] if s["id"] != sub_id]
+    _delete_files(cfg, job, gone)
+    return job
+
+
+# ---------------------------------------------------------------- release (online, print master)
+
+_last_entry = 0
+
+
+def _new_entry_id() -> str:
+    """Rising with time, so the station shows releases in the order they were made."""
+    global _last_entry
+    _last_entry = max(time.time_ns() // 1000, _last_entry + 1)
+    return f"M{_last_entry:014x}"
+
+
+def _request_dir(cfg: Config) -> Path:
+    return cfg.paths.control / "manuell"
+
+
+def _result_dir(cfg: Config) -> Path:
+    return cfg.paths.status / "manuell"
+
+
+def results(cfg: Config) -> dict[str, dict]:
+    """What the printer PC reported per release (status/manuell/<id>.json)."""
+    out = {}
+    folder = _result_dir(cfg)
+    if folder.is_dir():
+        for f in folder.glob("M*.json"):
+            data = _read_json(f)
+            if isinstance(data, dict) and data.get("id"):
+                out[data["id"]] = data
+    return out
+
+
+def _photo_info(job: dict, pid: str) -> dict:
+    p = _photo(job, pid)
+    subs = {s["id"]: s["name"] for s in job["submissions"]}
+    return {"file": p["file"], "name": p["name"], "px_w": p["px_w"], "px_h": p["px_h"],
+            "submitter": subs.get(p.get("submission"))}
+
+
+def release_sheets(cfg: Config, job_id: str, sheet_ids: list[str], by: str = "") -> list[str]:
+    """Send single sheets to the printer: they wait at the station until someone confirms."""
+    job = load_job(cfg, job_id)
+    busy = _released_sheets(cfg, job)
+    res = results(cfg)
+    entries = []
+    for sid in sheet_ids:
+        sheet = next((s for s in job["sheets"] if s["id"] == sid), None)
+        if sheet is None:
+            raise ManualError("Unbekannter Bogen")
+        no = job["sheets"].index(sheet) + 1
+        if not sheet["items"]:
+            raise ManualError(f"Bogen {no} ist leer")
+        if sid in busy and any(r["sheet_id"] == sid and res.get(r["id"], {}).get("status") not in FINISHED
+                               for r in job["releases"] if r["kind"] == "sheet"):
+            raise ManualError(f"Bogen {no} wartet schon am Drucker")
+        problems = _check_sheet(cfg, sheet["medium"], job["options"], sheet["items"],
+                                {p["id"]: p for p in job["photos"]})["errors"]
+        if problems:
+            raise ManualError(f"Bogen {no}: " + "; ".join(problems))
+        pg = page(cfg, sheet["medium"], job["options"], sheet["items"])
+        entries.append({"id": _new_entry_id(), "kind": "sheet", "job": job_id, "job_name": job["name"],
+                        "sheet_id": sid, "sheet_no": no, "medium": dict(sheet["medium"]),
+                        "options": dict(job["options"]), "items": [dict(i) for i in sheet["items"]],
+                        "photos": {i["photo"]: {**_photo_info(job, i["photo"]), "job": job_id} for i in sheet["items"]},
+                        "page": {k: pg[k] for k in ("kind", "w", "h", "name", "label", "paper", "paper_name", "borderless")},
+                        "requested_at": db.now_iso(), "by": str(by)[:80]})
+    with editing(cfg, job_id) as job:
+        for e in entries:
+            _write_json(_request_dir(cfg) / f"{e['id']}.json", e)
+            job["releases"].insert(0, {"id": e["id"], "kind": "sheet", "sheet_id": e["sheet_id"],
+                                       "sheet_no": e["sheet_no"], "at": e["requested_at"], "count": len(e["items"]),
+                                       "label": e["page"]["label"], "photos": sorted(e["photos"])})
+    log.info("Anlass %s: %d Bogen für den Drucker freigegeben", job_id, len(entries))
+    return [e["id"] for e in entries]
+
+
+def roll_pool(cfg: Config) -> list[dict]:
+    """The waiting roll prints of all jobs, per paper, with a first estimate of the length."""
+    papers: dict[str, dict] = {}
+    for j in list_jobs(cfg):
+        job = load_job(cfg, j["id"])
+        for item in job["pool"]:
+            if item.get("release"):
+                continue
+            p = papers.setdefault(item["paper"], {"paper": item["paper"], "jobs": {}, "prints": 0, "items": []})
+            p["jobs"][job["id"]] = job["name"]
+            p["prints"] += item["copies"]
+            p["items"].append({**item, "job": job["id"]})
+    out = []
+    lay = cfg.layout
+    for pid, p in papers.items():
+        paper = cfg.papers.get(pid)
+        if paper is None:
+            continue
+        normal = [Rect(f"{i['job']}{i['id']}-{k}", i["w"], i["h"]) for i in p["items"] if not i["borderless"]
+                  for k in range(i["copies"])]
+        length, sheets = 0.0, 0
+        if normal:
+            try:
+                packs = _split_pack(normal, paper.roll_width_mm - 2 * lay.side_margin_mm,
+                                    lay.max_length_mm - lay.lead_margin_mm - lay.trail_margin_mm, lay.gutter_mm, paper.name)
+                length = sum(planner.sheet_length(cfg, pk) for pk in packs)
+                sheets = len(packs)
+                area = sum(r.w * r.h for r in normal)
+                eff = area / (paper.roll_width_mm * length) if length else 0
+            except ManualError:
+                eff = 0
+        else:
+            eff = 0
+        borderless = [i for i in p["items"] if i["borderless"]]
+        length += sum(max(i["w"], i["h"]) if abs(min(i["w"], i["h"]) - paper.roll_width_mm) < 0.5 else min(i["w"], i["h"])
+                      for i in borderless for _ in range(i["copies"]))
+        out.append({"paper": pid, "paper_name": paper.name, "roll_width_mm": paper.roll_width_mm,
+                    "prints": p["prints"], "jobs": [{"id": k, "name": v} for k, v in p["jobs"].items()],
+                    "length_mm": round(length), "sheets": sheets + sum(i["copies"] for i in borderless),
+                    "efficiency": round(eff, 3)})
+    return sorted(out, key=lambda x: -x["prints"])
+
+
+def release_roll(cfg: Config, paper_id: str, by: str = "") -> str:
+    """Send all waiting roll prints of one paper (all jobs) to the printer as one roll print."""
+    if paper_id not in cfg.papers:
+        raise ManualError("Unbekanntes Papier")
+    if not cfg.papers[paper_id].roll:
+        raise ManualError(f"{cfg.papers[paper_id].name} gibt es nur als Einzelblatt")
+    eid = _new_entry_id()
+    items, photos, jobs = [], {}, []
+    for j in list_jobs(cfg):
+        with editing(cfg, j["id"], layout=True) as job:
+            mine = [p for p in job["pool"] if not p.get("release") and p["paper"] == paper_id]
+            if not mine:
+                continue
+            for p in mine:
+                p["release"] = eid
+                items.append({**{k: p[k] for k in ("id", "photo", "w", "h", "fit", "copies", "borderless")},
+                              "job": job["id"], "job_name": job["name"]})
+                photos[f"{job['id']}/{p['photo']}"] = {**_photo_info(job, p["photo"]), "job": job["id"]}
+            job["releases"].insert(0, {"id": eid, "kind": "roll", "at": db.now_iso(), "paper": paper_id,
+                                       "count": sum(p["copies"] for p in mine), "label": f"Rolle · {cfg.papers[paper_id].name}",
+                                       "photos": sorted({p["photo"] for p in mine})})
+            jobs.append(job["name"])
+    if not items:
+        raise ManualError(f"Keine wartenden Rollendrucke auf {cfg.papers[paper_id].name}")
+    paper = cfg.papers[paper_id]
+    entry = {"id": eid, "kind": "roll", "job": None, "job_name": ", ".join(jobs), "items": items, "photos": photos,
+             "page": {"kind": "roll", "w": paper.roll_width_mm, "h": None, "name": "Rolle", "paper": paper_id,
+                      "paper_name": paper.name, "borderless": False, "label": f"Rolle · {paper.name}"},
+             "medium": {"kind": "roll", "paper": paper_id}, "requested_at": db.now_iso(), "by": str(by)[:80]}
+    _write_json(_request_dir(cfg) / f"{eid}.json", entry)
+    log.info("Rollendruck %s freigegeben: %s, %d Drucke", eid, paper_id, sum(i["copies"] for i in items))
+    return eid
+
+
+def back_to_pool(cfg: Config, job_id: str, release_id: str) -> dict:
+    """A roll print that failed or was cancelled at the printer: its prints wait again."""
+    status = results(cfg).get(release_id, {}).get("status")
+    if status not in ("fehler", "abgebrochen", "unklar"):
+        raise ManualError("Nur nach einem Fehler oder Abbruch am Drucker")
+    with editing(cfg, job_id, layout=True) as job:
+        for p in job["pool"]:
+            if p.get("release") == release_id:
+                p["release"] = None
+    return job
+
+
+def preview(cfg: Config, job_id: str, sheet_id: str) -> Path:
+    """The PDF of one sheet without printing (a trial layout, cleaned up like the others)."""
+    job = load_job(cfg, job_id)
+    sheet = next((s for s in job["sheets"] if s["id"] == sheet_id), None)
+    if sheet is None or not sheet["items"]:
+        raise ManualError("Bogen leer oder unbekannt")
+    no = job["sheets"].index(sheet) + 1
+    entry = {"id": "V", "kind": "sheet", "job": job_id, "job_name": job["name"], "sheet_no": no,
+             "medium": sheet["medium"], "options": job["options"], "items": sheet["items"],
+             "photos": {i["photo"]: {**_photo_info(job, i["photo"]), "job": job_id} for i in sheet["items"]}}
+    name = f"vorschau_manuell_{job_id}_{no}_{datetime.now().strftime('%H%M%S')}"
+    plan, rows, geo, _pg = _sheet_plan(cfg, entry, [f"{job_id}-{i['id']}" for i in sheet["items"]])
+    files = render.build(cfg, None, plan, name, sheet=geo, rows=rows)
+    return files.pdf
+
+
+# ---------------------------------------------------------------- at the printer: the station
+
+def _queue_load(cfg: Config) -> dict:
+    return _read_json(cfg.paths.manual_queue, {"entries": []}) or {"entries": []}
+
+
+@contextmanager
+def _queue(cfg: Config):
+    with _file_lock(cfg.paths.manual_queue):
+        data = _queue_load(cfg)
+        yield data
+        done = [e for e in data["entries"] if e["status"] in FINISHED]
+        if len(done) > 100:                                      # keep the last 100 finished ones
+            drop = {e["id"] for e in sorted(done, key=lambda e: e.get("done_at") or "")[:len(done) - 100]}
+            data["entries"] = [e for e in data["entries"] if e["id"] not in drop]
+        _write_json(cfg.paths.manual_queue, data)
+
+
+def _report(cfg: Config, e: dict) -> None:
+    """Tell the online tool what became of a release (only the printer PC writes these)."""
+    _write_json(_result_dir(cfg) / f"{e['id']}.json",
+                {"id": e["id"], "status": e["status"], "message": e.get("message"), "batches": e.get("batches", []),
+                 "received_at": e.get("received_at"), "confirmed_at": e.get("confirmed_at"), "done_at": e.get("done_at")})
+
+
+def take_requests(cfg: Config) -> int:
+    """Move released work from steuerung/manuell/ into the station queue."""
+    folder = _request_dir(cfg)
+    if not folder.is_dir():
+        return 0
+    n = 0
+    with _queue(cfg) as q:
+        known = {e["id"] for e in q["entries"]}
+        for f in sorted(folder.glob("M*.json")):
+            e = _read_json(f)
+            if not isinstance(e, dict) or not ENTRY_ID.match(str(e.get("id", ""))):
+                continue
+            if e["id"] not in known:
+                e.update(status="wartet", received_at=db.now_iso(), confirmed_at=None, done_at=None, message=None,
+                         batches=[])
+                try:
+                    e["length_mm"] = _need(cfg, e)
+                except (ManualError, KeyError, ValueError) as exc:
+                    e["length_mm"] = None
+                    log.warning("Druckstation: %s lässt sich nicht anordnen: %s", e["id"], exc)
+                q["entries"].append(e)
+                _report(cfg, e)
+                n += 1
+            f.unlink(missing_ok=True)
+    if n:
+        log.info("Druckstation: %d neue Freigabe(n)", n)
+    return n
+
+
+def _photo_path(cfg: Config, info: dict) -> Path:
+    return _dir(cfg, info["job"]) / Path(info["file"]).name
+
+
+def _missing(cfg: Config, e: dict) -> list[str]:
+    return [i["name"] for i in e["photos"].values() if not _photo_path(cfg, i).is_file()]
+
+
+def _roll_items(e: dict) -> list[tuple[str, dict, dict]]:
+    """(item id, roll item, photo) for every copy."""
+    out, n = [], 0
+    for it in e["items"]:
+        info = e["photos"][f"{it['job']}/{it['photo']}"]
+        for _ in range(it["copies"]):
+            n += 1
+            out.append((f"{e['id']}-{n}", it, info))
+    return out
+
+
+def _row(cfg: Config, iid: str, paper: str, it: dict, info: dict, job_id: str, job_name: str, labels: bool = True) -> dict:
+    who = info.get("submitter")
+    label = f"{who} · {job_name}" if who else job_name
+    now = db.now_iso()
+    return {"item_id": iid, "order_id": f"manuell-{job_id}", "paper_id": paper, "width_mm": it["w"], "height_mm": it["h"],
+            "fit": it.get("fit", "fill"), "image_path": str(_photo_path(cfg, info)),
+            "source_dpi": round(effective_dpi(info, it), 1), "status": "batched", "batch_id": None,
+            "created_at": now, "ingested_at": now, "note": f"Anlass: {job_name}", "border_mm": 0.0, "crop": None,
+            "due": None, "label": label[:80] if labels else None, "reprint_of": None, "reprint_from": None}
+
+
+def _sheet_plan(cfg: Config, e: dict, ids: list[str]):
+    medium, options, items = e["medium"], e["options"], e["items"]
+    pg = page(cfg, medium, options, items)
+    placements, rows = [], {}
+    for item, iid in zip(items, ids):
+        x, y, w, h = _rect(item)
+        placements.append(Placement(iid, x, y, w, h, bool(item.get("rot"))))
+        rows[iid] = _row(cfg, iid, medium["paper"], item, e["photos"][item["photo"]], e["job"], e["job_name"])
+    area = sum(p.w * p.h for p in placements)
+    plan = Plan(paper_id=medium["paper"], item_ids=ids, packing=Packing(placements, pg["h"], "manuell"),
+                length_mm=pg["h"], efficiency=area / (pg["w"] * pg["h"]), should_print=True,
+                reason=f"Anlass {e['job_name']} · Bogen {e.get('sheet_no')} · {pg['label']}", left_over=0)
+    plain = pg["borderless"]
+    geo = render.SheetGeometry(pg["w"], pg["h"], 0.0, 0.0, header=False, marks=options["marks"] and not plain,
+                               labels=options["labels"] and not plain, gutter_mm=options["gutter_mm"])
+    return plan, rows, geo, pg
+
+
+def _roll_plans(cfg: Config, e: dict, skip: set[str] = frozenset(), search: int = planner.SEARCH_ITERATIONS) -> list[tuple]:
+    """The roll print as batches: normal prints nested together (as long as a batch may be),
+    each borderless print on its own as wide as the roll. skip: prints already printed."""
+    paper = cfg.paper(e["medium"]["paper"])
+    lay = cfg.layout
+    copies = [c for c in _roll_items(e) if c[0] not in skip]
+    by_id = {iid: (it, info) for iid, it, info in copies}
+    plans = []
+    normal = [Rect(iid, it["w"], it["h"]) for iid, it, _ in copies if not it.get("borderless")]
+    if normal:
+        packs = _split_pack(normal, paper.roll_width_mm - 2 * lay.side_margin_mm,
+                            lay.max_length_mm - lay.lead_margin_mm - lay.trail_margin_mm, lay.gutter_mm,
+                            f"Rolle {paper.name}", search=search)
+        for pk in packs:
+            ids = [p.id for p in pk.placements]
+            rows = {iid: _row(cfg, iid, paper.id, by_id[iid][0], by_id[iid][1], by_id[iid][0]["job"],
+                              by_id[iid][0]["job_name"]) for iid in ids}
+            length = planner.sheet_length(cfg, pk)
+            plans.append((Plan(paper.id, ids, pk, length, pk.item_area / (paper.roll_width_mm * length), True,
+                               f"Anlass-Rollendruck {e['id']} · {paper.name}", 0), rows, None, False))
+    for iid, it, info in copies:
+        if not it.get("borderless"):
+            continue
+        rot = abs(it["w"] - paper.roll_width_mm) >= 0.5          # the side as wide as the roll goes across
+        ph = it["w"] if rot else it["h"]
+        pk = Packing([Placement(iid, 0.0, 0.0, paper.roll_width_mm, ph, rot)], ph, "randlos")
+        geo = render.SheetGeometry(paper.roll_width_mm, ph, 0.0, 0.0, header=False, marks=False, labels=False)
+        rows = {iid: _row(cfg, iid, paper.id, it, info, it["job"], it["job_name"], labels=False)}
+        plans.append((Plan(paper.id, [iid], pk, ph, 1.0, True, f"Anlass-Rollendruck {e['id']} · randlos", 0),
+                      rows, geo, True))
+    return plans
+
+
+def _print_plan(cfg: Config, conn: sqlite3.Connection, plan: Plan, rows: dict, geo, sheet: bool, borderless: bool) -> dict:
+    """Build and send one page; its prints go straight into a batch. Call under runner.lock()."""
+    base = runner.new_batch_id(conn, plan.paper_id) + "_anlass"
+    batch_id, n = base, 1
+    while conn.execute("SELECT 1 FROM batches WHERE batch_id=?", (batch_id,)).fetchone():
+        n += 1
+        batch_id = f"{base}{n}"
+    cols = list(next(iter(rows.values())))
+    conn.execute("BEGIN")
+    conn.execute("INSERT INTO batches(batch_id, paper_id, status, reason, length_mm, efficiency, created_at)"
+                 " VALUES(?,?,'building',?,?,?,?)",
+                 (batch_id, plan.paper_id, plan.reason, plan.length_mm, plan.efficiency, db.now_iso()))
+    for r in rows.values():
+        r["batch_id"] = batch_id
+        conn.execute(f"INSERT INTO items({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [r[c] for c in cols])
+    conn.execute("COMMIT")
+
+    def fail(status: str, message: str) -> dict:
+        conn.execute("BEGIN")
+        conn.execute("UPDATE batches SET status=?, error=? WHERE batch_id=?", (status, message, batch_id))
+        conn.execute("DELETE FROM items WHERE batch_id=?", (batch_id,))      # never into the queue
+        conn.execute("COMMIT")
+        return {"batch_id": batch_id, "status": status, "message": message}
+
+    try:
+        files = render.build(cfg, conn, plan, batch_id, sheet=geo, rows=rows)
+    except (render.RenderItemError, OSError, ValueError) as exc:
+        return fail("discarded", f"nicht gebaut: {exc}")
+    ox, oy = (geo.origin_x_mm, geo.origin_y_mm) if geo else (cfg.layout.side_margin_mm, cfg.layout.lead_margin_mm)
+    width = geo.width_mm if geo else cfg.paper(plan.paper_id).roll_width_mm
+    layout = {"page_w": width, "page_h": plan.length_mm,
+              "items": [{"id": p.id, "x": round(ox + p.x, 1), "y": round(oy + p.y, 1), "w": p.w, "h": p.h}
+                        for p in plan.packing.placements]}
+    conn.execute("UPDATE batches SET status='sending', pdf_path=?, preview_path=?, layout=? WHERE batch_id=?",
+                 (str(files.pdf), str(files.preview), json.dumps(layout), batch_id))
+    try:
+        msg = backends.send(cfg, cfg.paper(plan.paper_id), files.pdf, sheet=sheet, borderless=borderless)
+    except backends.SendFailed as exc:
+        log.error("Anlass-Druck %s nicht gedruckt: %s", batch_id, exc)
+        return fail("failed" if exc.safe_to_retry else "unknown", str(exc))
+    runner.mark_printed(conn, batch_id)
+    log.info("Anlass-Druck %s: %s", batch_id, msg)
+    return {"batch_id": batch_id, "status": "sent", "message": msg}
+
+
+def _need(cfg: Config, e: dict, skip: set[str] = frozenset(), search: int = 0) -> float:
+    """Roll length (mm) a roll release takes; for a sheet the number of sheets (1)."""
+    if e["kind"] != "roll":
+        return 1
+    return round(sum(plan.length_mm for plan, *_ in _roll_plans(cfg, e, skip, search)), 1)
+
+
+def _sheet_stock_key(e: dict) -> str:
+    m = e["medium"]
+    return stock.sheet_key(m.get("format"), m.get("width_mm"), m.get("height_mm"))
+
+
+def stock_problem(cfg: Config, conn: sqlite3.Connection, e: dict, need_mm: float | None = None) -> str | None:
+    """Why this release cannot be printed with the paper in stock (None: it can)."""
+    paper = e["page"]["paper"]
+    if e["kind"] == "sheet":
+        return stock.sheet_check(cfg, conn, paper, _sheet_stock_key(e), 1)
+    need = need_mm if need_mm is not None else e.get("length_mm")
+    if need is None:
+        need = _need(cfg, e, set(e.get("sent_items", [])))
+    return stock.roll_check(cfg, conn, paper, need)
+
+
+def load_instruction(cfg: Config, conn: sqlite3.Connection, e: dict) -> dict:
+    """What has to be in the printer, in words for the person at the printer."""
+    pg = e["page"]
+    paper = pg["paper_name"]
+    if e["kind"] == "roll":
+        width = cfg.papers[pg["paper"]].roll_width_mm if pg["paper"] in cfg.papers else pg["w"]
+        loaded = loaded_paper(cfg, conn)
+        extra = " Randlose Drucke dabei: Treiber randlos." if any(i.get("borderless") for i in e["items"]) else ""
+        if loaded == pg["paper"]:
+            return {"change": False, "text": f"Rolle {paper} ({width:g} mm) ist eingelegt.{extra}",
+                    "confirm": f"Rolle {paper} ist drin – drucken"}
+        now = cfg.papers[loaded].name if loaded in cfg.papers else loaded
+        return {"change": True, "text": f"Rolle wechseln: {now} herausnehmen, {paper} ({width:g} mm) einlegen.{extra}",
+                "confirm": f"Rolle {paper} eingelegt – drucken"}
+    rand = " randlos" if pg["borderless"] else ""
+    return {"change": True,
+            "text": f"Einzelblatt {pg['name']} ({pg['w']:g}×{pg['h']:g} mm){rand}, {paper}: hochkant in den "
+                    "oberen Einzug legen, kurze Seite voran.",
+            "confirm": "Blatt eingelegt – drucken"}
+
+
+def _summary(cfg: Config, e: dict) -> list[dict]:
+    """Every print of a release, for the person at the printer: what exactly comes out."""
+    out = []
+    if e["kind"] == "roll":
+        for it in e["items"]:
+            info = e["photos"][f"{it['job']}/{it['photo']}"]
+            out.append({"job": it["job"], "photo": it["photo"], "name": info["name"], "who": info.get("submitter"),
+                        "event": it["job_name"], "w": it["w"], "h": it["h"], "copies": it["copies"],
+                        "fit": it["fit"], "borderless": it.get("borderless", False),
+                        "dpi": round(effective_dpi(info, it))})
+    else:
+        same: dict[tuple, dict] = {}                 # the same photo in the same size: one row
+        for it in e["items"]:
+            key = (it["photo"], it["w"], it["h"], it["fit"])
+            if key in same:
+                same[key]["copies"] += 1
+                continue
+            info = e["photos"][it["photo"]]
+            same[key] = {"job": e["job"], "photo": it["photo"], "name": info["name"], "who": info.get("submitter"),
+                         "event": e["job_name"], "w": it["w"], "h": it["h"], "copies": 1, "fit": it["fit"],
+                         "borderless": e["page"]["borderless"], "dpi": round(effective_dpi(info, it))}
+        out = list(same.values())
+    return out
+
+
+def station_view(cfg: Config, conn: sqlite3.Connection) -> dict:
+    take_requests(cfg)
+    entries = _queue_load(cfg)["entries"]
+    waiting = [e for e in entries if e["status"] in OPEN + ACTIVE]
+    done = sorted((e for e in entries if e["status"] in FINISHED), key=lambda e: e.get("done_at") or "",
+                  reverse=True)[:15]
+    out = []
+    for e in waiting + done:
+        view = {k: e.get(k) for k in ("id", "kind", "job", "job_name", "sheet_no", "status", "requested_at", "by",
+                                      "confirmed_at", "done_at", "message", "batches", "page")}
+        view["load"] = load_instruction(cfg, conn, e)
+        view["prints"] = _summary(cfg, e)
+        view["count"] = sum(p["copies"] for p in view["prints"])
+        view["missing"] = _missing(cfg, e) if e["status"] in OPEN else []
+        view["length_mm"] = e.get("length_mm") if e["kind"] == "roll" else None
+        view["stock"] = stock_problem(cfg, conn, e) if e["status"] in OPEN else None
+        view["stock_format"] = _sheet_stock_key(e) if e["kind"] == "sheet" else None
+        if e["kind"] == "sheet":
+            view["layout"] = {"w": e["page"]["w"], "h": e["page"]["h"],
+                              "items": [{"photo": i["photo"], "job": e["job"], "x": i["x"], "y": i["y"], "w": i["w"],
+                                         "h": i["h"], "rot": i.get("rot", False), "fit": i["fit"]} for i in e["items"]]}
+        out.append(view)
+    loaded = loaded_paper(cfg, conn)
+    return {"waiting": [v for v in out if v["status"] in OPEN + ACTIVE],
+            "done": [v for v in out if v["status"] in FINISHED],
+            "loaded_paper": loaded, "loaded_name": cfg.papers[loaded].name if loaded in cfg.papers else loaded,
+            "backend": cfg.printer.backend}
+
+
+def _entry(q: dict, entry_id: str) -> dict:
+    e = next((e for e in q["entries"] if e["id"] == entry_id), None)
+    if e is None:
+        raise ManualError("Nicht in der Druckstation")
+    return e
+
+
+def station_action(cfg: Config, conn: sqlite3.Connection, entry_id: str, action: str) -> str:
+    """first / later: order; cancel: not printed (goes back online as «abgebrochen»);
+    retry: wait again after an error; done: an unclear one did come out of the printer."""
+    with _queue(cfg) as q:
+        e = _entry(q, entry_id)
+        if action in ("first", "later", "cancel") and e["status"] not in OPEN:
+            raise ManualError("Dieser Auftrag wartet nicht mehr")
+        if action == "first":
+            q["entries"].remove(e)
+            q["entries"].insert(0, e)
+            return "Kommt als Nächstes"
+        if action == "later":
+            q["entries"].remove(e)
+            q["entries"].append(e)
+            return "Ans Ende verschoben"
+        if action == "cancel":
+            e.update(status="abgebrochen", done_at=db.now_iso(), message="an der Druckstation abgebrochen")
+            _report(cfg, e)
+            return "Abgebrochen: online kann er wieder freigegeben werden"
+        if action == "retry":
+            if e["status"] not in ("fehler", "unklar"):
+                raise ManualError("Nichts zu wiederholen")
+            e.update(status="wartet", confirmed_at=None, done_at=None, message=None)
+            _report(cfg, e)
+            return "Wartet wieder auf Bestätigung"
+        if action == "done":
+            if e["status"] not in ("unklar", "druckt", "bestätigt"):
+                raise ManualError("Nur bei unklarem Status")
+            for b in e.get("batches", []):
+                if b["status"] == "unknown":
+                    runner.mark_printed(conn, b["batch_id"])
+            e.update(status="gedruckt", done_at=db.now_iso(), message="von Hand als gedruckt bestätigt")
+            _report(cfg, e)
+            return "Als gedruckt bestätigt"
+    raise ManualError("Unbekannte Aktion")
+
+
+def confirm(cfg: Config, conn: sqlite3.Connection, entry_id: str, by: str = "") -> dict:
+    """Someone at the printer confirms the paper is loaded. A roll: it is now the loaded paper."""
+    with _queue(cfg) as q:
+        e = _entry(q, entry_id)
+        if e["status"] not in OPEN:
+            raise ManualError("Dieser Auftrag wartet nicht mehr")
+        if any(x["status"] in ACTIVE for x in q["entries"]):
+            raise ManualError("Es wird gerade etwas anderes gedruckt")
+        missing = _missing(cfg, e)
+        if missing:
+            raise ManualError(f"Fotos fehlen noch (Google Drive lädt?): {', '.join(missing[:5])}")
+        short = stock_problem(cfg, conn, e)
+        if short:
+            raise ManualError(short)
+        e.update(status="bestätigt", confirmed_at=db.now_iso(), confirmed_by=str(by)[:80])
+        _report(cfg, e)
+    if e["kind"] == "roll" and loaded_paper(cfg, conn) != e["page"]["paper"]:
+        db.set_meta(conn, "loaded_paper", e["page"]["paper"])
+        log.info("Druckstation: Rolle gewechselt auf %s", e["page"]["paper"])
+    log.info("Druckstation: %s (%s) bestätigt", e["job_name"], e["page"]["label"])
+    return e
+
+
+def unconfirm(cfg: Config, entry_id: str) -> None:
+    with _queue(cfg) as q:
+        e = _entry(q, entry_id)
+        if e["status"] == "bestätigt":
+            e.update(status="wartet", confirmed_at=None)
+            _report(cfg, e)
+
+
+def print_entry(cfg: Config, conn: sqlite3.Connection, entry_id: str, wait_seconds: float = 600) -> str:
+    """Print a confirmed release (python -m autoprint print-station)."""
+    with _queue(cfg) as q:
+        e = _entry(q, entry_id)
+        if e["status"] != "bestätigt":
+            raise ManualError("Nicht bestätigt")
+        e["status"] = "druckt"
+        _report(cfg, e)
+
+    sent = set(e.get("sent_items", []))            # a retry prints only what did not come out
+
+    def go():
+        if e["kind"] == "roll":
+            plans = _roll_plans(cfg, e, sent)
+            need = sum(p[0].length_mm for p in plans)
+        else:
+            plan, rows, geo, pg = _sheet_plan(cfg, e, [f"{e['id']}-{n + 1}" for n in range(len(e["items"]))])
+            plans, need = [(plan, rows, geo, pg["borderless"])], 1
+        short = stock_problem(cfg, conn, e, need)
+        if short:                                   # the whole release fits, or nothing is printed
+            raise ManualError(short)
+        out = []
+        for plan, rows, geo, borderless in plans:
+            r = _print_plan(cfg, conn, plan, rows, geo, sheet=e["kind"] == "sheet", borderless=borderless)
+            out.append(r)
+            if r["status"] in ("sent", "unknown"):  # unknown: rather count it
+                if e["kind"] == "roll":
+                    stock.use_roll(conn, plan.paper_id, plan.length_mm, r["batch_id"])
+                else:
+                    stock.use_sheets(conn, plan.paper_id, _sheet_stock_key(e), 1, r["batch_id"])
+            if r["status"] != "sent":
+                break                               # stop at the first problem
+            sent.update(plan.item_ids)
+        return out
+    deadline = time.monotonic() + wait_seconds
+    try:
+        while True:
+            try:
+                with runner.lock(cfg):
+                    batches = go()
+                break
+            except runner.Locked:
+                if time.monotonic() > deadline:
+                    raise ManualError("Ein Drucklauf ist seit 10 Minuten aktiv. Später nochmals versuchen.") from None
+                time.sleep(3)
+        bad = [b for b in batches if b["status"] != "sent"]
+        if not bad:
+            status, message = "gedruckt", f"{len(batches)} Bogen gedruckt: " + "; ".join(b["message"] for b in batches)
+        else:
+            status = "unklar" if bad[0]["status"] == "unknown" else "fehler"
+            message = bad[0]["message"] + (f" ({len(batches) - 1} Bogen davor gedruckt)" if len(batches) > 1 else "")
+    except (ManualError, OSError, ValueError, KeyError) as exc:
+        batches, status, message = [], "fehler", str(exc)
+    with _queue(cfg) as q:
+        e = _entry(q, entry_id)
+        e.update(status=status, message=message, batches=e.get("batches", []) + batches, done_at=db.now_iso(),
+                 sent_items=sorted(sent))
+        _report(cfg, e)
+    if status != "gedruckt":
+        raise ManualError(f"{e['job_name']}: {message}")
+    return f"{e['job_name']} ({e['page']['label']}): {message}"
+
+
+def waiting_count(cfg: Config) -> int:
+    take_requests(cfg)
+    return sum(1 for e in _queue_load(cfg)["entries"] if e["status"] in OPEN)
+
+
+# ---------------------------------------------------------------- for the online admin page
+
+def release_state(cfg: Config, job: dict) -> list[dict]:
+    res = results(cfg)
+    out = []
+    for r in job["releases"]:
+        got = res.get(r["id"])
+        out.append({**r, "status": got["status"] if got else "unterwegs",   # not yet at the printer PC
+                    "message": got.get("message") if got else None})
+    return out
+
+
+def view(cfg: Config, job: dict, offered: list[str] | None = None) -> dict:
+    """Everything the admin page needs. offered: papers for events (default all)."""
+    spec = cfg.model.sheets if cfg.model else None
+    sizes = shop_sizes(cfg)
+    for f in (spec.formats if spec else []):
+        pair = sorted([f.width_mm, f.height_mm])
+        if pair not in sizes:
+            sizes.append(pair)
+    releases = release_state(cfg, job)
+    rel = {r["id"]: r for r in releases}
+    pool = [{**p, "state": rel.get(p.get("release"), {}).get("status", "pool") if p.get("release") else "pool"}
+            for p in job["pool"]]
+    return {
+        "job": job,
+        "check": check(cfg, job),
+        "pool": pool,
+        "releases": releases,
+        "busy_sheets": sorted(_released_sheets(cfg, job)),
+        "papers": [{"id": p.id, "name": p.name, "roll_width_mm": p.roll_width_mm, "roll": p.roll,
+                    "borderless_roll": borderless_ok(cfg, {"kind": "roll", "paper": p.id})}
+                   for p in cfg.papers.values() if offered is None or p.id in offered],
+        "sheet_formats": [{"id": f.id, "name": f.name, "width_mm": f.width_mm, "height_mm": f.height_mm}
+                          for f in spec.formats] if spec else [],
+        "sheet_borderless": bool(spec and spec.borderless),
+        "sheet_limits": {"width_min_mm": spec.width_min_mm, "width_max_mm": spec.width_max_mm,
+                         "length_max_mm": spec.length_max_mm} if spec else None,
+        "sizes": sorted(sizes, key=lambda s: s[0] * s[1]),
+        "shop_sizes": shop_sizes(cfg),
+        "warn_dpi": float(cfg.raw.get("shop", {}).get("warn_dpi", 200)),
+        "side_margin_mm": cfg.layout.side_margin_mm,
+    }
+
+
+def cleanup(cfg: Config, conn: sqlite3.Connection, dry: bool, removed: list[str]) -> None:
+    """Jobs not changed for cleanup.manual_days, unless something of them is still on its way."""
+    days = cfg.cleanup.manual_days
+    if not days or not cfg.paths.manual.is_dir():
+        return
+    for folder in cfg.paths.manual.iterdir():
+        if not JOB_ID.match(folder.name):
+            continue
+        job_file = folder / "job.json"
+        stamp = (job_file if job_file.is_file() else folder).stat().st_mtime
+        if time.time() - stamp <= days * 86400:
+            continue
+        try:
+            if not dry:
+                delete_job(cfg, conn, folder.name)
+            removed.append(str(folder))
+        except ManualError:
+            continue

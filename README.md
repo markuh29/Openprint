@@ -104,6 +104,11 @@ Bestellungen mit 3–10 Drucken an (vor allem 10×15, nur Canon-Papier), alle au
 tools/shop.sh        # Shop: http://127.0.0.1:8600   Admin: http://127.0.0.1:8600/admin
 ```
 
+Der Admin hat ohne weitere Einstellung kein Login (nur lokal). Mit der Umgebungsvariablen
+`OPENPRINT_ADMIN_PASSWORD` braucht alles ausser dem Shop selbst und der Gästeseite (`/e/<code>`)
+eine Anmeldung. `OPENPRINT_SECRET_KEY` hält die Anmeldung über einen Neustart. Beides nie in
+`config.toml` (öffentliches Repository).
+
 **Für Kundinnen und Kunden**
 - Startseite mit Papieren, Preistabelle und häufigen Fragen
 - **Gestalten:** Bild hochladen, Ausschnitt verschieben und zoomen, Papier, Fotoformat (10×15 bis 60×90)
@@ -117,7 +122,7 @@ tools/shop.sh        # Shop: http://127.0.0.1:8600   Admin: http://127.0.0.1:860
 - **Bestätigung und «Bestellung verfolgen»** (Bestellnummer + E-Mail): Bestellt → Bezahlt →
   Gedruckt → Abholbereit → Abgeholt, pro Druck mit Stand, dazu der Abholtermin.
 
-**Für dich (`/admin`, ohne Login, nur lokal)**
+**Für dich (`/admin`)**
 - Bestellungen mit Vorschaubildern und Abholtermin; «abholbereit melden», sobald alle Drucke einer
   Bestellung gedruckt sind, danach «abgeholt». Den Termin einer Bestellung kannst du in der Liste
   verschieben (auch auf «Termin folgt»); der Drucker erfährt das neue Datum. Den Kunden musst du
@@ -127,7 +132,9 @@ tools/shop.sh        # Shop: http://127.0.0.1:8600   Admin: http://127.0.0.1:860
   Vorlaufzeit (Standard 9 Tage = Drucklauf alle 7 Tage + 2 Tage Puffer) entfernt sind. Pro Tag steht, wie viele Bestellungen ihn gewählt haben.
   Vergangene Tage verschwinden von selbst. Ist kein Tag freigeschaltet, kann trotzdem bestellt
   werden: Die Bestellung kommt mit «Termin folgt» herein und ist im Admin markiert.
-- **Papiere im Shop:** pro Papier anbieten ja/nein, Name, Beschreibung und Preis pro Format.
+- **Papiere:** pro Papier «im Shop bestellbar», «nur intern (Anlässe)» oder «nicht verwendet», dazu
+  Name, Beschreibung und Preis pro Format. Interne Papiere (z. B. teures Fine-Art oder Einzelblätter)
+  sieht kein Kunde, sie sind nur für Anlässe wählbar. In `papers.toml` gibt `intern = true` den Anfang vor.
   Gespeichert in `shop/papers.json` im lokalen Ordner; ohne Eintrag gelten die Werte aus
   `config.toml`. Ein neues Papier kommt zuerst in `printers/<modell>/papers.toml` (ICC-Profil, Druckerwarteschlange).
 - Druckerei: eingelegtes Papier, «PDF-Layout bauen» (zeigt, was der nächste Drucklauf drucken würde),
@@ -163,8 +170,46 @@ tools/shop.sh        # Shop: http://127.0.0.1:8600   Admin: http://127.0.0.1:860
   Auf dem Bogen steht unter jedem Druck, ausserhalb der Schnittmarken:
   `2612-0003-2-k1 · Anna Muster · Abholung 23.01. · 42×29.7 cm` = Bestellung 2612-0003, Position 2,
   Exemplar 1, Kunde, Abholtag, Format. Ist der Text zu lang, wird er kleiner (bis 4 pt) und dann gekürzt.
+- **Lager:** Restlänge jeder Rolle und Einzelblätter je Format, mit Ändern (neue Rolle, gemessener
+  Rest, Blätter dazu). Siehe «Papierlager».
 - **Papier wechseln:** Braucht ein Abholtermin in den nächsten Tagen ein anderes Papier als das
   eingelegte, steht das rot in der Druckerei, in `status.txt` und im Log.
+
+**Anlässe (`/admin/anlaesse`)**
+
+Für Drucke ausserhalb des Shops, z. B. an einem Event. Alles geschieht online; der Drucker-PC druckt
+erst, wenn dort jemand bestätigt (siehe «Druckstation»).
+- **Anlass:** ein Name, z. B. «Weihnachtsmarkt 2026». Er steht auf der Beschriftung.
+- **Fotos:** hineinziehen oder auswählen. Vorher wählen: Rolle oder Einzelblatt, Grösse, Papier,
+  «füllend» oder «ganz», Anzahl, randlos. Jedes Foto kann eine andere Grösse und ein anderes
+  Papier haben. Ein Klick auf ein Foto plant es nochmals ein (z. B. eine zweite Grösse).
+- **Rollen-Pool:** Rollendrucke aller Anlässe sammeln sich, getrennt nach Papier. Links steht pro
+  Papier, wie viele Drucke warten, wie viel Rolle das etwa braucht und ob die Rolle reicht.
+  **«Rollendruck starten»** schickt alle wartenden Drucke dieses Papiers zusammen an die
+  Druckstation; dort werden sie automatisch angeordnet (gleich wie die Druckläufe, bei Bedarf in
+  mehrere Bogen). So wartet man, bis sich genug gesammelt hat, und nutzt die Rolle gut aus. Die
+  wöchentlichen Druckläufe rühren den Pool nicht an.
+- **Einzelblätter:** A4, A3, A3+, A2, A1 oder eine eigene Grösse, jedes Blatt mit eigenem Papier.
+  Fotos kommen an die nächste freie Stelle; ist ein Blatt voll, kommt ein neues dazu. Anordnen von
+  Hand: Drucke ziehen (sie rasten im Raster ein), Pfeiltasten, R dreht, Entf entfernt. «Automatisch
+  anordnen» ordnet ein Blatt platzsparend an. Rot heisst überlappend oder ausserhalb des
+  bedruckbaren Bereichs, so geht es nicht; orange heisst zu wenig Abstand oder unter 200 dpi.
+  **«Freigeben zum Drucken»** schickt das Blatt an die Druckstation. Danach ist es nicht mehr änderbar.
+- **Randlos:** Einzelblätter, wenn `printer.toml [sheets] borderless = true`. Auf der Rolle nur bei
+  Rollenbreiten aus `borderless_roll_widths_mm`, und eine Seite des Drucks muss die Rollenbreite sein
+  (z. B. A1 auf der 610-mm-Rolle). Randlose Drucke haben keine Schnittmarken und keine Beschriftung.
+- **Freigaben und Druckstatus:** pro Freigabe «unterwegs», «wartet am Drucker», «druckt»,
+  «gedruckt», «Fehler» oder «abgebrochen». Ein abgebrochener Rollendruck lässt sich «zurück in den Pool» legen.
+- **Einreichen durch Gäste:** «Einreichen offen» gibt einen Code und den Link `/e/<code>`. Gäste
+  laden dort vom eigenen Handy Fotos hoch und wählen Grösse, Papier und Anzahl (aus dem, was ihr
+  erlaubt). Ihr seht die Einreichungen mit Namen und plant sie mit einem Klick ein, auf die Rolle oder
+  auf Einzelblätter. Höchstens 40 Fotos pro Einreichung, je 80 MB. iPhones schicken HEIC als JPEG.
+- **Mehrere Geräte:** Mehrere Admins können gleichzeitig am selben Anlass arbeiten. Hat jemand
+  inzwischen etwas geändert, lädt die Seite neu, statt es zu überschreiben.
+
+Anlässe und ihre Fotos liegen auf Drive in `manuell/` und werden `manual_days` (60) Tage nach der
+letzten Änderung gelöscht, ausser eine Freigabe daraus ist noch offen oder ein Nachdruck wartet.
+Freigaben gehen über `steuerung/manuell/` an den Drucker-PC, Ergebnisse über `status/manuell/` zurück.
 
 **Regeln**
 - Preise rechnet immer der Server, nie der Browser. Grundlage sind die Preise eurer Kalkulation für
@@ -184,7 +229,7 @@ tools/shop.sh        # Shop: http://127.0.0.1:8600   Admin: http://127.0.0.1:860
 der Ablauf steht in `shop/payments.py`: Checkout-Session erstellen → Stripe-Seite → Webhook
 bestätigt die Zahlung → `store.pay()` → Inbox. Schlüssel kommen dann aus Umgebungsvariablen.
 
-**Noch offen für den echten Betrieb:** Login für den Admin, Bestätigungs-E-Mails, echte AGB,
+**Noch offen für den echten Betrieb:** Bestätigungs-E-Mails, echte AGB,
 Impressum und Datenschutz, Hosting im Internet (der Shop läuft dann nicht auf dem Drucker-PC,
 sondern auf einem Webserver und legt bezahlte Bestellungen in die Drive-Inbox).
 
@@ -261,6 +306,88 @@ crontab -e     →   */15 * * * * /home/pi/autoprint/run.sh >/dev/null 2>&1
 
 Pfade in `config.toml` unter `[paths]` einstellen (siehe Google Drive oben).
 
+### Oberfläche am Druck-PC
+
+Der Zeitplaner druckt ohne Oberfläche. Wer am Druck-PC nachschauen oder eingreifen will, startet
+`ui.bat` (Windows; am besten als Verknüpfung auf den Desktop legen) bzw. `./ui.sh`. Das öffnet
+http://127.0.0.1:8700 im Browser. Das Fenster offen lassen, solange man die Seite braucht; schliessen
+beendet nur die Oberfläche, nicht das Drucken.
+
+Die Seite «Übersicht» zeigt:
+- Papier, letzten und nächsten Lauf, Rhythmus und offene Anforderungen aus dem Admin.
+- Eine Warnung, wenn der Zeitplaner seit über 40 Minuten keinen Lauf gemacht hat.
+- Das Lager (siehe «Papierlager») und eine Warnung, wenn ein Drucklauf auf Papier wartet.
+- Warteschlange je Papier, die geplanten nächsten Druckläufe, die letzten Batches mit Bild und PDF.
+- Das Protokoll.
+
+Man kann dort:
+- das eingelegte Papier setzen, beim Rollenwechsel gleich mit der Restlänge der neuen Rolle;
+- das Lager ändern (Rolle, gemessener Rest, Einzelblätter);
+- zurückgestellte Drucke wieder einreihen;
+- einen Batch mit unklarem Status als gedruckt bestätigen;
+- einen Lauf starten, eine Vorschau bauen oder sofort drucken.
+
+Läufe aus der Oberfläche nehmen dieselbe Sperre wie der Zeitplaner, es druckt also nie doppelt.
+
+**Zugriff nur für Admins.** Ohne Passwort antwortet die Oberfläche nur auf dem Druck-PC selbst.
+Ein Passwort setzt man am Druck-PC mit `python -m autoprint ui-password`. Danach muss sich jeder
+anmelden, auch am Druck-PC. Wer sich angemeldet hat, bleibt es, solange er die Seite benutzt (12
+Stunden ohne Benutzung melden ab). Nach fünf falschen Passwörtern muss man eine Minute warten.
+
+Das Passwort liegt als Hash im lokalen Ordner (`ui_passwort.txt`), nie in `config.toml` und nie auf
+Google Drive. Entfernen geht mit `python -m autoprint ui-password --remove`.
+
+Von anderen Geräten im selben Netz (Laptop, Tablet am Event; Raspberry Pi ohne Bildschirm):
+`ui.bat --host 0.0.0.0` bzw. `./ui.sh --host 0.0.0.0 --no-browser`, dann `http://<IP des Druck-PC>:8700`.
+Das geht nur mit Passwort. Die Verbindung ist unverschlüsselt (http), darum nur in einem
+vertrauenswürdigen Netz verwenden, nie direkt im Internet.
+
+### Druckstation (Anlässe)
+
+Die Seite «Druckstation» zeigt, was aus dem Online-Admin («Anlässe», siehe unten) zum Drucken
+freigegeben wurde. Gedruckt wird erst, wenn jemand am Drucker bestätigt. Für den nächsten Auftrag steht dort:
+- **was einzulegen ist:** welche Rolle oder welches Einzelblatt (Format, Papier, randlos), gross
+  und deutlich. Ist schon das Richtige drin, steht das auch da;
+- **was genau herauskommt:** jedes Foto mit Vorschaubild, Name, wer es eingereicht hat, Grösse,
+  «füllend» oder «ganz», dpi und Anzahl. Bei einem Einzelblatt dazu ein Bild des Blatts;
+- **ob genug Papier da ist** (siehe «Papierlager»). Wenn nicht, kann man den Bestand gleich dort eintragen.
+
+Nach dem Einlegen drückt man den grossen Knopf («Blatt eingelegt – drucken» bzw. «Rolle … eingelegt
+– drucken»). Bei einer Rolle wird sie damit auch zum eingelegten Papier. «Später» schiebt den Auftrag
+ans Ende, «Als Nächstes» nach vorne, «Nicht drucken» gibt ihn als abgebrochen an den Admin zurück.
+Nach einem Fehler druckt «Nochmals» nur, was noch nicht herausgekommen ist. Bei unklarem Status
+zuerst am Drucker nachsehen, dann «Ist gedruckt» oder «Nochmals».
+
+Das Ergebnis jeder Freigabe geht an den Online-Admin zurück (`status/manuell/`). Drucke aus Anlässen
+kommen nie in die Warteschlange der Druckläufe. Schlägt das Senden fehl, werden sie wieder entfernt.
+Ein Nachdruck daraus geht wie bei Shop-Drucken in die normale Warteschlange.
+
+### Papierlager
+
+OpenPrint führt Buch, wie viel Papier da ist:
+- **Rollen:** die Restlänge der Rolle jedes Papiers. Jeder gedruckte Bogen wird abgezogen.
+- **Einzelblätter:** die Anzahl je Papier und Format. Jedes gedruckte Blatt wird abgezogen.
+
+Ist ein Bestand nie eingetragen worden, wird auf diesem Papier nichts gedruckt. Er muss also einmal
+eingetragen werden: am Druck-PC (Übersicht, Druckstation), im Admin unter «Lager» oder mit `stock`.
+
+**Die letzten 1 m einer Rolle** (`[stock] reserve_mm`) werden nicht automatisch bedruckt. Ein
+Drucklauf, der nicht mehr ganz auf die Rolle passt, ohne in diese Reserve zu gehen, wird nicht
+gedruckt und wartet. Er wird bei jedem Lauf neu versucht, bis:
+- eine neue Rolle eingetragen ist, oder
+- jemand den Rest gemessen und als **«geprüft»** eingetragen hat, z. B. «noch 0.90 m, geprüft». Das
+  erlaubt genau einen Druck in die Reserve, solange `end_mm` (10 cm, das am Kern geklebte Ende) frei bleibt.
+
+So bleibt am Ende einer Rolle möglichst wenig Abfall, und ein Bogen läuft nie ins Rollenende.
+
+Der Canon zählt die Restlänge selbst mit, wenn am Drucker «Restmenge der Rolle verwalten» eingeschaltet
+ist. Er druckt dann beim Herausnehmen einen Strichcode an den Rollenanfang und liest ihn beim nächsten
+Einlegen. Den Wert zeigt er auf dem Display. Man trägt ihn beim Rollenwechsel in OpenPrint ein. Ob
+OpenPrint ihn direkt vom Drucker lesen kann (SNMP / Remote UI), ist noch zu prüfen (Checkliste).
+
+Der Druck-PC führt das Lager in seiner Datenbank. Änderungen aus dem Online-Admin gehen als Datei über
+`steuerung/` und gelten ab dem nächsten Lauf. Der Stand geht über `status/lager.json` an den Admin zurück.
+
 ## Befehle
 
 | Befehl | Zweck |
@@ -274,6 +401,12 @@ Pfade in `config.toml` unter `[paths]` einstellen (siehe Google Drive oben).
 | `python -m autoprint release <id>` | zurückgestellte Drucke wieder freigeben |
 | `python -m autoprint mark-printed <batch>` | Batch mit unklarem Status als gedruckt bestätigen |
 | `python -m autoprint cleanup [--dry-run]` | alte Dateien im geteilten Ordner löschen |
+| `python -m autoprint ui [--port 8700] [--host …] [--no-browser]` | Oberfläche für den Druck-PC im Browser (siehe «Oberfläche am Druck-PC») |
+| `python -m autoprint ui-password [--remove]` | Passwort der Oberfläche setzen (nötig für Zugriff von anderen Geräten) |
+| `python -m autoprint stock` | Lager anzeigen |
+| `python -m autoprint stock --roll <papier> <meter> [--new] [--checked]` | Restlänge einer Rolle eintragen (neue Rolle; gemessener Rest erlaubt einen Druck in die Reserve) |
+| `python -m autoprint stock --sheets <papier> <format> <anzahl> [--add]` | Einzelblätter zählen oder dazuzählen (`--add -5` zieht ab) |
+| `python -m autoprint print-station <freigabe>` | bestätigte Freigabe der Druckstation drucken (macht sonst die Oberfläche) |
 
 
 ## Schnittstelle zum Shop
@@ -338,7 +471,7 @@ Mit 5 mm Seitenrand und 8 mm Abstand zwischen den Drucken sind auf 610 mm **600 
   zurück in die Warteschlange.
 - Stürzt ein Lauf **während** dem Senden ab oder bricht die Übertragung mittendrin ab: Der Batch
   wird `unknown`, seine Drucke `held`. **Er wird nie automatisch nochmals gedruckt.** Nachschauen,
-  dann `mark-printed <batch>` oder `release <batch>`.
+  dann `mark-printed <batch>` oder `release <batch>`, oder in der Oberfläche unter «Braucht dich».
 - Drucker nicht erreichbar (es wurde sicher nichts gesendet): Der nächste Lauf versucht es wieder.
 - Ein einzelnes kaputtes Bild wird zurückgestellt, der Rest des Batches druckt im nächsten Lauf.
 
@@ -353,6 +486,10 @@ gleicher Anschluss), z. B. «PRO-2600 PhotoRag», «PRO-2600 Luster». In den
 Farbkorrektur **aus**, automatischer Schnitt, Rollenpapier. Das Programm schickt den Batch mit
 [SumatraPDF](https://www.sumatrapdfreader.org/) an die Warteschlange, die in `papers.toml`
 unter `windows_queue` steht. So braucht es keine Treiber-Voreinstellungen per Befehl.
+Für Einzelblätter (Anlässe) braucht jedes Papier eine weitere Kopie mit Papierquelle
+«oberer Einzug», eingetragen als `windows_queue_sheet`, z. B. «PRO-2600 Luster Blatt». Für randlose
+Drucke je eine Kopie mit Randlos-Einstellung: `windows_queue_borderless` (Rolle) und
+`windows_queue_sheet_borderless` (Einzelblatt).
 
 **`direct`, ohne Treiber (Raspberry Pi)**
 Laut Canon versteht der PRO-2600 PDF direkt. Das Programm schickt das PDF auf Port 9100.
@@ -371,13 +508,22 @@ Farben und die Qualität steuern lässt, ist offen und muss getestet werden.
 5. Testbild mit bekannten Farben über den Treiber mit Photoshop/Lightroom und über autoprint
    drucken und vergleichen.
 6. Prüfen, wie mehrere geschnittene Batches im Korb liegen bleiben.
+7. **Einzelblätter:** die unbedruckbaren Ränder und Grenzen in `printer.toml [sheets]` messen
+   (alle mit «prüfen» markiert). Mit einem A4-Bogen aus einem Anlass prüfen, ob Grösse,
+   Lage und Schnittmarken stimmen (Windows: Kopie mit oberem Einzug; direct: wählt der Drucker
+   den Einzug selbst?). Randlos auf Blatt und auf der Rolle testen (`borderless_roll_widths_mm`).
+8. **Lager:** «Restmenge der Rolle verwalten» am Drucker einschalten. Prüfen, ob die gezählte
+   Restlänge von OpenPrint nach ein paar Bogen zu der des Druckers passt (Vorschub und Schnitt
+   zwischen den Bogen verbrauchen etwas mehr), und ob der Drucker sie per SNMP oder Remote UI
+   herausgibt. `end_mm` am Ende einer Rolle messen.
 
 ## Noch nicht gebaut
 
 - Drucker-Status vor dem Druck (SNMP / Remote UI: Tinte, Papier, Wartungskassette)
 - Benachrichtigung (Telegram/E-Mail) bei Druck, Fehler, «wartet auf Papier X»
 - rclone-Befehle für den Pi in `run.sh`
-- Shop: Stripe, Bestätigungs-E-Mails (auch bei verschobenem Termin), Admin-Login, Hosting (siehe «Shop»)
+- Shop: Stripe, Bestätigungs-E-Mails (auch bei verschobenem Termin), Hosting (siehe «Shop»)
+- Restlänge der Rolle direkt vom Drucker lesen (statt eintragen)
 - Fernsteuerung vom Handy (Papierwechsel, Status)
 
 ## Dateien
@@ -394,11 +540,18 @@ autoprint/render.py     PDF mit Schnittmarken + Vorschau-PNG
 autoprint/backends.py   dryrun / windows / direct
 autoprint/runner.py     ein Durchlauf, Sperre, Wiederaufnahme nach Absturz
 autoprint/cleanup.py    alte Dateien auf Drive löschen
+autoprint/ui.py         Oberfläche für den Druck-PC (python -m autoprint ui), Login, Seiten ui.html und station.html
+autoprint/manual.py     Anlässe: Fotos, Rollen-Pool, Einzelblätter, Freigaben, Druckstation
+autoprint/stock.py      Papierlager: Restlänge der Rollen, Einzelblätter, Reserve
 autoprint/db.py         SQLite
 shop/app.py             Shop und Admin (Flask): Seiten und API
 shop/store.py           Preise, Warenkorb-Prüfung, Bestellungen, Übergabe an die Inbox
 shop/payments.py        Zahlung (test; Stripe vorbereitet)
-shop/static/            Oberfläche: index.html + store.js (Shop), admin.html + admin.js, editor.js
+shop/events.py          Admin «Anlässe», Lager, Einreichen durch Gäste (/e/<code>)
+shop/static/            Oberfläche: index.html + store.js (Shop), admin.html + admin.js, editor.js,
+                        anlaesse.html + anlaesse.js, einreichen.html, lager.js, login.html
 tools/demo.sh           lokaler Testlauf mit Testbildern
 tools/shop.sh           Shop starten
+run.bat / run.sh        ein Lauf, für den Zeitplaner
+ui.bat / ui.sh          Oberfläche für den Druck-PC starten
 ```

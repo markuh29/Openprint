@@ -30,6 +30,30 @@ class PrinterModelError(ValueError):
 
 
 @dataclass
+class SheetFormat:
+    id: str
+    name: str
+    width_mm: float      # across the feed direction
+    height_mm: float     # along the feed direction
+
+
+@dataclass
+class Sheets:
+    """Single sheets (cut sheets) instead of the roll: only for manual prints on the printer PC."""
+    formats: list[SheetFormat]
+    top_margin_mm: float = 3.0       # what the printer cannot print on a single sheet
+    bottom_margin_mm: float = 3.0
+    side_margin_mm: float = 3.0
+    borderless: bool = False         # can print a single sheet without margins
+    width_min_mm: float = 0.0        # custom sizes must stay within these
+    width_max_mm: float = 10_000.0
+    length_max_mm: float = 10_000.0
+
+    def format(self, format_id: str) -> SheetFormat | None:
+        return next((f for f in self.formats if f.id == format_id), None)
+
+
+@dataclass
 class PrinterModel:
     id: str
     name: str
@@ -42,6 +66,8 @@ class PrinterModel:
     direct_format: str = ""              # what backend "direct" sends (e.g. "pdf")
     notes: str = ""
     layout: dict = field(default_factory=dict)
+    sheets: Sheets | None = None         # [sheets] in printer.toml: the printer takes single sheets
+    borderless_roll_widths_mm: list = field(default_factory=list)   # roll widths it prints borderless
 
     @property
     def papers_file(self) -> Path:
@@ -69,7 +95,9 @@ def load_model(model_id: str, search: list[Path]) -> PrinterModel:
         raise PrinterModelError(f"{folder.name}/printer.toml [layout]: unbekannt {', '.join(sorted(unknown))}")
     model = PrinterModel(id=model_id, folder=folder, layout=layout,
                          **{k: v for k, v in p.items() if k in PrinterModel.__dataclass_fields__
-                            and k not in ("id", "folder", "layout")})
+                            and k not in ("id", "folder", "layout", "sheets")})
+    if "sheets" in raw:
+        model.sheets = _load_sheets(folder.name, raw["sheets"])
     if not model.name:
         raise PrinterModelError(f"{folder.name}/printer.toml: name fehlt")
     if model.color_space not in SUPPORTED_COLOR_SPACES:
@@ -81,6 +109,20 @@ def load_model(model_id: str, search: list[Path]) -> PrinterModel:
     if "dryrun" not in model.backends:
         model.backends = ["dryrun", *model.backends]     # testing without printing always works
     return model
+
+
+def _load_sheets(folder: str, raw: dict) -> Sheets:
+    try:
+        formats = [SheetFormat(id=str(f["id"]), name=str(f["name"]), width_mm=float(f["width_mm"]),
+                               height_mm=float(f["height_mm"])) for f in raw.get("formats", [])]
+        sheets = Sheets(formats=formats, borderless=bool(raw.get("borderless", False)),
+                        **{k: float(v) for k, v in raw.items() if k not in ("formats", "borderless")})
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PrinterModelError(f"{folder}/printer.toml [sheets]: {exc}") from None
+    for f in formats:
+        if not sheets.width_min_mm <= f.width_mm <= sheets.width_max_mm or f.height_mm > sheets.length_max_mm:
+            raise PrinterModelError(f"{folder}/printer.toml [sheets]: {f.name} liegt ausserhalb der Grenzen")
+    return sheets
 
 
 def available(search: list[Path]) -> list[str]:

@@ -44,6 +44,25 @@ CREATE TABLE IF NOT EXISTS batches (
     error        TEXT
 );
 
+CREATE TABLE IF NOT EXISTS stock (            -- paper stock, see stock.py
+    paper_id     TEXT NOT NULL,
+    format       TEXT NOT NULL,                  -- '' = the roll (amount in mm), else a sheet format (count)
+    amount       REAL NOT NULL,
+    checked_mm   REAL,                           -- roll rest measured by someone: allows the reserve once
+    updated_at   TEXT NOT NULL,
+    PRIMARY KEY (paper_id, format)
+);
+
+CREATE TABLE IF NOT EXISTS stock_log (
+    at           TEXT NOT NULL,
+    paper_id     TEXT NOT NULL,
+    format       TEXT NOT NULL,
+    change       REAL NOT NULL,
+    amount       REAL NOT NULL,
+    reason       TEXT,
+    by           TEXT
+);
+
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT

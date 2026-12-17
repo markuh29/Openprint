@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anlässe · Admin</title>
+  <link rel="icon" href="/static/favicon.png">
+  <link rel="stylesheet" href="/static/shop.css">
+  <style>
+    .ev-grid { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 24px; align-items: start; margin-top: 24px; }
+    @media (max-width: 1000px) { .ev-grid { grid-template-columns: 1fr; } }
+    .side { display: grid; gap: 20px; }
+    .job-list a { display: block; padding: 8px 10px; border-radius: 8px; text-decoration: none; color: var(--ink); }
+    .job-list a.active { background: var(--accent-soft); }
+    .job-list a small { color: var(--muted); display: block; }
+    .pool-row { border-top: 1px solid var(--line); padding: 10px 0; }
+    .pool-row:first-child { border-top: 0; }
+    .tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }
+    .tag.bad, .tag.fehler, .tag.unklar { background: #fbeaea; color: var(--bad); }
+    .tag.warn, .tag.unterwegs, .tag.wartet { background: #fbf1e6; color: var(--warn); }
+    .tag.gedruckt { background: #e6f2ea; color: var(--good); }
+    .tag.abgebrochen { background: #eee; color: #666; }
+    .main { display: grid; gap: 20px; }
+    .title-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .title-row input { font-family: var(--serif); font-size: 26px; border: 1px solid transparent; border-radius: 8px; padding: 2px 6px; flex: 1; min-width: 200px; background: transparent; }
+    .title-row input:hover, .title-row input:focus { border-color: var(--line); background: #fff; }
+    .defaults { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+    .defaults .field { min-width: 110px; }
+    .defaults select, .defaults input { padding: 6px 8px; font: inherit; font-size: 14px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .seg { display: inline-flex; border: 1px solid var(--accent); border-radius: 999px; overflow: hidden; }
+    .seg button { border: 0; background: transparent; padding: 7px 14px; font: inherit; font-size: 14px; color: var(--accent); cursor: pointer; }
+    .seg button.on { background: var(--accent); color: #fff; }
+    .drop { border: 2px dashed var(--line); border-radius: 10px; padding: 18px; text-align: center; color: var(--muted); margin-top: 12px; cursor: pointer; }
+    .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+    .tray { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; margin-top: 12px; max-height: 420px; overflow: auto; }
+    .photo { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fff; font-size: 11px; position: relative; }
+    .photo img { width: 100%; height: 90px; object-fit: cover; display: block; background: #eee; cursor: pointer; }
+    .photo .cap { padding: 4px 6px; display: grid; }
+    .photo .cap span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .photo .x { position: absolute; top: 4px; right: 4px; border: 0; background: rgba(0,0,0,.55); color: #fff; border-radius: 99px; width: 22px; height: 22px; cursor: pointer; }
+    .photo .used { position: absolute; top: 4px; left: 4px; }
+    .data input, .data select { font: inherit; font-size: 13px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 6px; }
+    .data input[type=number] { width: 64px; }
+    .data img { width: 44px; height: 44px; object-fit: cover; border-radius: 4px; display: block; }
+    .sheet-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .sheet-tabs button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 5px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+    .sheet-tabs button.on { border-color: var(--accent); background: var(--accent-soft); }
+    .sheet-tabs button.err { border-color: var(--bad); }
+    .editor { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 18px; align-items: start; }
+    @media (max-width: 1200px) { .editor { grid-template-columns: 1fr; } }
+    .stage-wrap { background: #e6e2d9; border-radius: 10px; padding: 16px; text-align: center; }
+    .stage-wrap svg { background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.18); max-width: 100%; touch-action: none; user-select: none; }
+    .stage-wrap svg .it { cursor: grab; }
+    .side-box { display: grid; gap: 10px; font-size: 14px; }
+    .side-box .field select, .side-box .field input { padding: 6px 8px; font: inherit; border: 1px solid var(--line); border-radius: 8px; }
+    .msgs p { margin: 4px 0; font-size: 13px; }
+    .code { font: 600 22px ui-monospace, Menlo, monospace; letter-spacing: .12em; }
+    .rel { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
+    .rel:first-child { border-top: 0; }
+    .empty-state { text-align: center; color: var(--muted); padding: 60px 20px; }
+  </style>
+</head>
+<body class="admin">
+<div class="proto-bar" id="protoBar">Admin-Prototyp · <a href="/">zum Shop</a></div>
+<header class="site">
+  <span class="logo"><img src="/static/logo-mark.png" alt="" width="48" height="40">Admin</span>
+  <nav><a href="/admin">Bestellungen &amp; Druck</a><a href="/admin/anlaesse" class="active">Anlässe</a></nav>
+  <button type="button" class="btn" id="reload">Aktualisieren</button>
+</header>
+<main>
+  <div class="ev-grid">
+    <div class="side">
+      <section class="panel">
+        <h2>Anlässe</h2>
+        <div class="job-list" id="jobs"></div>
+        <form id="newJob" class="buttons"><input id="newName" placeholder="Neuer Anlass, z. B. Weihnachtsmarkt" style="flex:1;padding:8px;border:1px solid var(--line);border-radius:8px;font:inherit">
+          <button class="btn primary">Anlegen</button></form>
+      </section>
+      <section class="panel">
+        <h2>Rollen-Pool</h2>
+        <p class="muted small">Rollendrucke aller Anlässe sammeln sich hier. Erst «Rollendruck starten» schickt alle
+          wartenden Drucke eines Papiers zusammen an die Druckstation; dort werden sie automatisch angeordnet,
+          damit möglichst wenig Rolle übrig bleibt.</p>
+        <div id="pool"></div>
+      </section>
+      <section class="panel">
+        <h2>Lager</h2>
+        <div id="stockPanel"></div>
+      </section>
+    </div>
+
+    <div class="main" id="main">
+      <section class="panel empty-state" id="noJob">Links einen Anlass wählen oder neu anlegen.</section>
+
+      <div id="jobView" hidden class="main">
+        <section class="panel">
+          <div class="title-row">
+            <input id="jobName" aria-label="Name des Anlasses">
+            <button type="button" class="btn" id="deleteJob">Löschen</button>
+          </div>
+          <p class="muted small" id="jobInfo"></p>
+        </section>
+
+        <section class="panel">
+          <h2>Fotos</h2>
+          <div class="defaults">
+            <div class="field">Druck auf <span class="seg" id="kindSeg"><button type="button" data-kind="roll" class="on">Rolle</button><button type="button" data-kind="sheet">Einzelblatt</button></span></div>
+            <label class="field">Grösse <select id="dSize"></select></label>
+            <label class="field" id="dCustomBox" hidden>Breite × Höhe (mm)
+              <span><input id="dW" type="number" min="10" style="width:70px"> × <input id="dH" type="number" min="10" style="width:70px"></span></label>
+            <label class="field">Papier <select id="dPaper"></select></label>
+            <label class="field" id="dFormatBox" hidden>Blatt <select id="dFormat"></select></label>
+            <label class="field">Bild <select id="dFit"><option value="fill">füllend (beschnitten)</option><option value="fit">ganz (mit Rand)</option></select></label>
+            <label class="field">Anzahl <input id="dCopies" type="number" min="1" max="100" value="1" style="width:64px"></label>
+            <label class="check" id="dBorderlessBox"><input type="checkbox" id="dBorderless"> randlos</label>
+          </div>
+          <div class="drop" id="drop">Fotos hierher ziehen oder <u>auswählen</u> (JPEG, PNG, TIFF). Sie werden mit den Einstellungen oben eingeplant.
+            <input type="file" id="fileInput" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,image/jpeg,image/png,image/tiff" hidden></div>
+          <p class="small" id="uploadMsg" hidden></p>
+          <div class="tray" id="tray"></div>
+          <p class="muted small">Klick auf ein Foto plant es nochmals mit den Einstellungen oben ein (z. B. eine zweite Grösse).</p>
+        </section>
+
+        <section class="panel">
+          <h2>Einreichen durch Gäste</h2>
+          <div id="submit"></div>
+        </section>
+
+        <section class="panel">
+          <h2>Rollendrucke dieses Anlasses</h2>
+          <p class="muted small">Warten im Rollen-Pool (links). Grösse, Papier und Anzahl lassen sich ändern, bis der Rollendruck startet.</p>
+          <div id="rollItems"></div>
+        </section>
+
+        <section class="panel">
+          <h2>Einzelblätter</h2>
+          <div class="sheet-tabs" id="sheetTabs"></div>
+          <div id="sheetEditor"></div>
+        </section>
+
+        <section class="panel">
+          <h2>Freigaben und Druckstatus</h2>
+          <div id="releases"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/lager.js"></script>
+<script src="/static/anlaesse.js"></script>
+</body>
+</html>

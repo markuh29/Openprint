@@ -50,6 +50,15 @@ previews_days = 2          # trial layouts ("vorschau_*")
 originals_days = 60        # originals of printed orders; after this no reprint is possible
 rejected_days = 30
 uploads_days = 7           # shop uploads that never became an order (also empties old carts)
+manual_days = 60           # events («Anlässe»): jobs and their photos, after the last change
+
+[stock]
+# Paper stock («Lager»). Enter the length of every new roll and the number of single sheets
+# (printer PC interface or admin); every print takes its part off.
+reserve_mm = 1000          # the last metre of a roll is printed only after someone measured the rest
+end_mm = 100               # never printed: the end glued to the core (prüfen)
+warn_mm = 3000             # «knapp» on the pages this much before the reserve
+required = true            # stock never entered: nothing is printed on that paper
 
 [shop]
 # Shop prototype (python -m shop). Sizes offered in the shop, in mm, short x long side.

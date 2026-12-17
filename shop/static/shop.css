@@ -301,3 +301,18 @@ textarea { resize: vertical; }
 .pick-sheet .pick.done:not(.on)::before { content: "nachgedruckt"; position: absolute; right: 2px; top: 2px; background: #b06a00; color: #fff;
   font: 600 9px/1.4 system-ui, sans-serif; padding: 0 4px; border-radius: 3px; }
 .pick-sheet .pick.on, .pick-sheet.plan .pick.on { border: 3px solid #1e5ac8; background: rgba(30, 90, 200, .45); }
+
+/* paper stock («Lager»), lager.js */
+.stock-row { border-top: 1px solid var(--line); padding: 8px 0; }
+.stock-row:first-of-type { border-top: 0; }
+.stock-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.stock-m { margin-left: auto; font-weight: 600; }
+.stock-tag { font-size: 11px; font-weight: 600; padding: 0 7px; border-radius: 99px; background: #e6f2ea; color: var(--good); }
+.stock-tag.st-knapp, .stock-tag.st-reserve { background: #fbf1e6; color: var(--warn); }
+.stock-tag.st-leer, .stock-tag.st-unbekannt { background: #fbeaea; color: var(--bad); }
+.stock-bar { height: 6px; border-radius: 99px; background: var(--line); position: relative; overflow: hidden; margin: 4px 0; }
+.stock-bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+.stock-bar b { position: absolute; inset: 0 auto 0 0; background: rgba(154, 74, 0, .35); }
+.stock-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; margin-top: 6px; }
+.stock-form input[type=number] { width: 80px; padding: 4px 6px; }
+.stock-form .btn { padding: 4px 12px; font-size: 13px; }

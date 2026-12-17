@@ -4,6 +4,8 @@
 #      "profiles/CanonProLuster.icc" (relative to this folder). Profiles uploaded in the admin win.
 #      Empty = convert to sRGB (only for testing, or for backend "direct").
 # windows_queue: name of the Windows printer queue preset for this paper (backend "windows").
+# windows_queue_sheet: the same for single sheets (paper source: top feed), for manual prints.
+# windows_queue_borderless / windows_queue_sheet_borderless: the same with «borderless» set in the driver.
 
 [papers.canon-pro-luster]
 name = "Canon Pro Luster"
@@ -13,6 +15,7 @@ icc = ""
 intent = "relative"
 bpc = true
 windows_queue = "PRO-2600 Luster"
+windows_queue_sheet = "PRO-2600 Luster Blatt"
 
 [papers.hfa-photorag-308]
 name = "Hahnemühle Photo Rag 308"
@@ -22,3 +25,4 @@ icc = ""
 intent = "relative"
 bpc = true
 windows_queue = "PRO-2600 PhotoRag"
+windows_queue_sheet = "PRO-2600 PhotoRag Blatt"

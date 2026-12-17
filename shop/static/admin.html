@@ -11,7 +11,7 @@
 <div class="proto-bar">Admin-Prototyp · ohne Login, nur lokal · <a href="/">zum Shop</a></div>
 <header class="site">
   <span class="logo"><img src="/static/logo-mark.png" alt="" width="48" height="40">Admin</span>
-  <nav></nav>
+  <nav><a href="/admin" class="active">Bestellungen &amp; Druck</a><a href="/admin/anlaesse">Anlässe</a></nav>
   <button type="button" class="btn" id="reload">Aktualisieren</button>
 </header>
 <main>
@@ -41,8 +41,9 @@
     </section>
 
     <section class="panel" style="margin-top:24px">
-      <h2>Papiere im Shop</h2>
-      <p class="muted small">Was Kunden bestellen können. Bestellungen für ein abgewähltes Papier werden trotzdem gedruckt.
+      <h2>Papiere</h2>
+      <p class="muted small">«im Shop bestellbar»: Kunden können es bestellen. «nur intern»: nicht im Shop, aber für Anlässe
+        (Events) wählbar, z. B. teures Fine-Art-Papier oder Einzelblätter. Bestellungen für ein abgewähltes Papier werden trotzdem gedruckt.
         Ein ganz neues Papier zuerst in <code>papers.toml</code> eintragen (ICC-Profil, Druckertreiber), dann erscheint es hier.</p>
       <p class="muted small">Preise: Ihr tragt die Preise eurer Kalkulation ein. Jede Grösse im Shop wird nach ihrer Fläche
         zwischen den zwei nächsten Kalkulationspreisen eingerechnet und auf 50 Rappen gerundet; unter der Postkarte gilt der
@@ -50,6 +51,11 @@
       <div id="paperList"></div>
       <button type="button" class="btn primary" id="savePapers">Speichern</button>
       <p id="paperMsg" class="small" hidden></p>
+    </section>
+
+    <section class="panel" style="margin-top:24px">
+      <h2>Lager</h2>
+      <div id="stockPanel"></div>
     </section>
     </div>
 
@@ -161,6 +167,7 @@
   </div>
 </dialog>
 <script src="/static/common.js"></script>
+<script src="/static/lager.js"></script>
 <script src="/static/admin.js"></script>
 </body>
 </html>

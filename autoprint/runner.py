@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import backends, db, intake, planner, render
+from . import backends, db, intake, planner, render, stock
 from .config import Config
 
 log = logging.getLogger("autoprint")
@@ -397,8 +397,12 @@ def run_once(cfg: Config, conn: sqlite3.Connection, force: bool = False, check_n
         db.set_meta(conn, "first_run_at", db.now_iso())
     t = cfg.triggers
 
+    for done in stock.take_requests(cfg, conn):      # stock changes from the admin first
+        log.info("Lager: %s", done)
     got = intake.run(cfg, conn)
     take_reprint_requests(cfg, conn)
+    from . import manual                              # releases of events for the «Druckstation»
+    manual.take_requests(cfg)
     for iid in got.accepted:
         log.info("Neu in der Warteschlange: %s", iid)
     for name, reason in got.rejected:
@@ -425,7 +429,7 @@ def run_once(cfg: Config, conn: sqlite3.Connection, force: bool = False, check_n
             if plan.reason == "manuell" and request and not force:
                 plan.reason = "manuell angefordert"
             message = _print(cfg, conn, plan, plan.reason)
-        if request and not message.startswith("Batch verworfen"):
+        if request and not message.startswith(("Batch verworfen", WAITING)):
             clear_request(cfg)      # done, nothing to print, or failed: never print twice by accident
         _clear_done_orders(cfg, conn, orders)
         return message
@@ -444,6 +448,11 @@ def run_once(cfg: Config, conn: sqlite3.Connection, force: bool = False, check_n
             return message
 
     final = timedelta(minutes=t.final_check_minutes)
+
+    # 2b. a print run that waits for paper (roll too short): goes on as soon as the stock allows
+    waiting = db.get_meta(conn, "print_waiting_mode")
+    if waiting:
+        return _scheduled(cfg, conn, now, waiting, retry=True)
 
     # 3. a print decided at the last check, after the grace period for late orders
     planned = db.get_meta(conn, "print_planned_at")
@@ -487,10 +496,11 @@ def run_once(cfg: Config, conn: sqlite3.Connection, force: bool = False, check_n
 MAX_BATCHES_PER_RUN = 5
 
 
-def _scheduled(cfg: Config, conn: sqlite3.Connection, now: datetime, mode: str) -> str:
-    """Carry out a print run (or a safety print). Must-prints that do not fit go into more batches."""
+def _scheduled(cfg: Config, conn: sqlite3.Connection, now: datetime, mode: str, retry: bool = False) -> str:
+    """Carry out a print run (or a safety print). Must-prints that do not fit go into more batches.
+    A run that waits for paper (roll too short) is tried again at every tick (retry)."""
     final = timedelta(minutes=cfg.triggers.final_check_minutes)
-    if mode == "run":
+    if mode == "run" and not retry:
         db.set_meta(conn, "last_run_at", now.isoformat(timespec="seconds"))     # the rhythm continues from here
         following = planner.run_time_after(cfg, now) + final
     else:
@@ -505,14 +515,27 @@ def _scheduled(cfg: Config, conn: sqlite3.Connection, now: datetime, mode: str) 
         messages.append(_print(cfg, conn, plan, plan.reason))
         if not messages[-1].startswith("Batch") or not plan.left_over:
             break                       # only must-prints that did not fit go into a further batch
+    if messages and messages[-1].startswith(WAITING):
+        db.set_meta(conn, "print_waiting_mode", mode)
+    else:
+        conn.execute("DELETE FROM meta WHERE key='print_waiting_mode'")
     if messages:
         return " | ".join(messages)
+    if retry:
+        return "Nichts mehr zu drucken für das eingelegte Papier."
     if mode == "run" and cfg.triggers.maintenance:
         return _maintenance(cfg, conn, planner.idle_days(conn, now) or 0.0)
     return "Nichts zu drucken für das eingelegte Papier."
 
 
+WAITING = "Wartet auf Papier"
+
+
 def _print(cfg: Config, conn: sqlite3.Connection, plan: planner.Plan, manual_reason: str) -> str:
+    short = stock.roll_check(cfg, conn, plan.paper_id, plan.length_mm)
+    if short:                       # not enough left on the roll: wait, the prints stay queued
+        stock.block(conn, plan.paper_id, short)
+        return f"{WAITING}: {short}"
     batch_id = new_batch_id(conn, plan.paper_id)
     conn.execute("BEGIN")
     conn.execute("INSERT INTO batches(batch_id, paper_id, status, reason, length_mm, efficiency, created_at)"
@@ -549,10 +572,13 @@ def _print(cfg: Config, conn: sqlite3.Connection, plan: planner.Plan, manual_rea
             conn.execute("UPDATE items SET status='held', note='Senden unklar: prüfen, ob gedruckt'"
                          " WHERE batch_id=?", (batch_id,))
         conn.execute("COMMIT")
+        if not exc.safe_to_retry:   # may have been printed: count it, the rest is rather too short than too long
+            stock.use_roll(conn, plan.paper_id, plan.length_mm, f"{batch_id} (unklar)")
         log.error("Batch %s nicht gedruckt: %s", batch_id, exc)
         return f"Fehler: {exc}"
 
     mark_printed(conn, batch_id)
+    stock.use_roll(conn, plan.paper_id, plan.length_mm, batch_id)
     log.info("Batch %s: %s", batch_id, msg)
     return f"Batch {batch_id}: {msg}"
 
@@ -564,6 +590,10 @@ def _maintenance(cfg: Config, conn: sqlite3.Connection, idle: float) -> str:
         return "Nichts zu drucken (kein Papier eingelegt)."
     batch_id = new_batch_id(conn, paper_id) + "_duesenpflege"
     reason = f"Düsenpflege: Drucklauf ohne Bestellungen, seit {idle:.1f} Tagen nicht gedruckt"
+    short = stock.roll_check(cfg, conn, paper_id, cfg.layout.min_length_mm)
+    if short:
+        stock.block(conn, paper_id, short)
+        return f"Düsenpflege übersprungen. {WAITING}: {short}"
     conn.execute("INSERT INTO batches(batch_id, paper_id, status, reason, length_mm, efficiency, created_at)"
                  " VALUES(?,?,'building',?,?,0,?)",
                  (batch_id, paper_id, reason, cfg.layout.min_length_mm, db.now_iso()))
@@ -578,6 +608,7 @@ def _maintenance(cfg: Config, conn: sqlite3.Connection, idle: float) -> str:
         log.error("Düsenpflege %s nicht gedruckt: %s", batch_id, exc)
         return f"Fehler: {exc}"
     mark_printed(conn, batch_id)
+    stock.use_roll(conn, paper_id, cfg.layout.min_length_mm, batch_id)
     log.info("%s: %s", reason, msg)
     return f"Batch {batch_id} ({reason}): {msg}"
 

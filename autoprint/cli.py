@@ -15,18 +15,20 @@ from . import cleanup, db, planner, printers, render, runner
 from .config import load
 
 
-def _setup_logging(cfg) -> None:
+def _setup_logging(cfg, console: bool = True) -> None:
     cfg.paths.log.parent.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
     root = logging.getLogger("autoprint")
     root.setLevel(logging.INFO)
-    for handler in (logging.StreamHandler(sys.stdout),
-                    logging.FileHandler(cfg.paths.log, encoding="utf-8")):
+    handlers = [logging.FileHandler(cfg.paths.log, encoding="utf-8")]
+    if console:
+        handlers.append(logging.StreamHandler(sys.stdout))
+    for handler in handlers:
         handler.setFormatter(fmt)
         root.addHandler(handler)
 
 
-def _next_run_lines(cfg, conn) -> list[str]:
+def next_run_lines(cfg, conn) -> list[str]:
     """The planned runs. Planning takes a few seconds, so the result is kept until the queue, the
     paper, the settings or the run date change (status.txt is written after every short tick)."""
     queue = conn.execute("SELECT item_id, paper_id, width_mm, height_mm, due FROM items"
@@ -92,11 +94,20 @@ def status_text(cfg, conn) -> str:
                f" · Nachfrist {t.final_check_minutes:g} Min. · Puffer {t.due_margin_days:g} Tage"
                f" · Düsenpflege {'an' if t.maintenance else 'aus'}"
                + (" (im Admin geändert)" if cfg.trigger_overrides else ""))
+    from . import stock
+    waiting = stock.blocked(conn)
+    if waiting:
+        out.append(f"\nWARTET AUF PAPIER: {waiting['message']}")
+    out.append("\nLager:")
+    for p in stock.overview(cfg, conn)["papers"]:
+        roll = f"{p['roll']['remaining_mm'] / 1000:.2f} m" if p["roll"] else "nicht eingetragen"
+        sheets = ", ".join(f"{s['name']} {s['count']:g}" for s in p["sheets"])
+        out.append(f"  {p['name']:<24} Rolle {roll} ({p['state']})" + (f" · Blätter: {sheets}" if sheets else ""))
     change = planner.paper_change_needed(cfg, conn)
     if change:
         out.append("\nPAPIER WECHSELN (Abholtermin naht):")
         out.extend(f"  {c['paper_id']} für Abholung am {c['due']}" for c in change)
-    out.extend(_next_run_lines(cfg, conn))
+    out.extend(next_run_lines(cfg, conn))
     out.append("\nLetzte Batches:")
     for b in conn.execute("SELECT * FROM batches ORDER BY created_at DESC LIMIT 5"):
         out.append(f"  {b['batch_id']:<40} {b['status']:<10} {b['efficiency'] or 0:.0%}  {b['error'] or ''}")
@@ -112,6 +123,8 @@ def publish_status(cfg, conn, last_message: str) -> None:
     tmp.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text(text, encoding="utf-8")
     shutil.move(str(tmp), status_dir / "status.txt")
+    from . import stock
+    stock.publish(cfg, conn)                         # status/lager.json for the online admin
     last = conn.execute("SELECT preview_path FROM batches WHERE preview_path IS NOT NULL"
                         " ORDER BY created_at DESC LIMIT 1").fetchone()
     if last and Path(last[0]).is_file():
@@ -131,6 +144,8 @@ def cmd_run(cfg, conn, args) -> int:
         with runner.lock(cfg):
             message = runner.run_once(cfg, conn, force=args.force)
             print(message)
+            db.set_meta(conn, "last_tick_at", db.now_iso())     # the interface warns when runs stop
+            db.set_meta(conn, "last_run_message", message)
             try:
                 cleanup.run(cfg, conn)
             except OSError as exc:  # a locked file on Drive must not stop printing
@@ -170,7 +185,9 @@ def cmd_preview(cfg, conn, args) -> int:
 
 
 def cmd_set_paper(cfg, conn, args) -> int:
-    cfg.paper(args.paper)
+    if not cfg.paper(args.paper).roll:
+        print(f"{args.paper} gibt es nur als Einzelblatt, nicht als Rolle.")
+        return 1
     db.set_meta(conn, "loaded_paper", args.paper)
     print(f"Eingelegtes Papier: {args.paper} ({cfg.papers[args.paper].name})")
     return 0
@@ -181,7 +198,8 @@ def cmd_papers(cfg, conn, args) -> int:
     for p in cfg.papers.values():
         icc = p.icc if p.icc else "(kein Profil: sRGB)"
         ok = "" if not p.icc or Path(p.icc).is_file() else "  FEHLT!"
-        print(f"{p.id:<24} {p.name:<34} {p.roll_width_mm:g} mm  {icc}{ok}")
+        size = f"{p.roll_width_mm:g} mm" if p.roll else "nur Blatt"
+        print(f"{p.id:<24} {p.name:<34} {size}  {icc}{ok}" + ("  (online angelegt)" if p.source == "online" else ""))
     return 0
 
 
@@ -199,14 +217,18 @@ def cmd_printers(args) -> int:
     return 0
 
 
-def cmd_release(cfg, conn, args) -> int:
-    """Put held items (one item or a whole batch) back into the queue."""
+def release_held(conn, ident: str) -> int:
+    """Put held items (one item or a whole batch) back into the queue. Returns how many."""
     conn.execute("BEGIN")
     n = conn.execute("UPDATE items SET status='queued', batch_id=NULL, note=NULL"
-                     " WHERE status='held' AND (item_id=? OR batch_id=?)", (args.id, args.id)).rowcount
-    conn.execute("UPDATE batches SET status='failed' WHERE batch_id=? AND status='unknown'", (args.id,))
+                     " WHERE status='held' AND (item_id=? OR batch_id=?)", (ident, ident)).rowcount
+    conn.execute("UPDATE batches SET status='failed' WHERE batch_id=? AND status='unknown'", (ident,))
     conn.execute("COMMIT")
-    print(f"{n} Druck(e) wieder in der Warteschlange.")
+    return n
+
+
+def cmd_release(cfg, conn, args) -> int:
+    print(f"{release_held(conn, args.id)} Druck(e) wieder in der Warteschlange.")
     return 0
 
 
@@ -218,6 +240,61 @@ def cmd_mark_printed(cfg, conn, args) -> int:
         return 1
     runner.mark_printed(conn, args.batch_id)
     print(f"Batch {args.batch_id} als gedruckt markiert.")
+    return 0
+
+
+def cmd_print_station(cfg, conn, args) -> int:
+    """Print a release of the «Druckstation» confirmed at the printer (the interface starts this)."""
+    from . import manual
+    try:
+        print(manual.print_entry(cfg, conn, args.entry))
+    except manual.ManualError as exc:
+        print(exc)
+        return 1
+    return 0
+
+
+def cmd_stock(cfg, conn, args) -> int:
+    """Show the paper stock, or change it."""
+    from . import stock
+    try:
+        if args.roll:
+            print(stock.set_roll(cfg, conn, args.roll[0], float(args.roll[1]) * 1000, "Kommandozeile",
+                                 checked=args.checked, new_roll=args.new))
+        elif args.sheets:
+            print(stock.set_sheets(cfg, conn, args.sheets[0], args.sheets[1], args.sheets[2], "Kommandozeile",
+                                   add=args.add))
+    except (stock.StockError, KeyError, ValueError) as exc:
+        print(exc)
+        return 1
+    stock.publish(cfg, conn)
+    o = stock.overview(cfg, conn)
+    for p in o["papers"]:
+        roll = f"{p['roll']['remaining_mm'] / 1000:.2f} m" if p["roll"] else "nicht eingetragen"
+        print(f"{p['paper']:<24} Rolle {roll} ({p['state']})")
+        for s_ in p["sheets"]:
+            print(f"{'':<24} {s_['name']}: {s_['count']:g} Blätter")
+    if o["blocked"]:
+        print(f"\nWartet auf Papier: {o['blocked']['message']}")
+    return 0
+
+
+def cmd_ui_password(cfg, conn, args) -> int:
+    from . import ui
+    if args.remove:
+        cfg.paths.ui_password.unlink(missing_ok=True)
+        print("Passwort entfernt: die Oberfläche geht nur noch auf diesem Computer.")
+        return 0
+    import getpass
+    first = getpass.getpass("Neues Passwort für die Oberfläche (mind. 8 Zeichen): ")
+    if len(first) < 8:
+        print("Zu kurz.")
+        return 1
+    if getpass.getpass("Nochmals: ") != first:
+        print("Die beiden Eingaben sind verschieden.")
+        return 1
+    ui.set_password(cfg, first)
+    print(f"Passwort gesetzt ({cfg.paths.ui_password}). Wer die Oberfläche öffnet, muss sich anmelden.")
     return 0
 
 
@@ -239,13 +316,36 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts löschen")
     p = sub.add_parser("mark-printed", help="Batch mit unklarem Status als gedruckt bestätigen")
     p.add_argument("batch_id")
+    p = sub.add_parser("print-station", help="bestätigte Freigabe der Druckstation drucken (startet die Oberfläche)")
+    p.add_argument("entry")
+    p = sub.add_parser("stock", help="Lager: Restlänge der Rollen und Blätter anzeigen oder eintragen")
+    p.add_argument("--roll", nargs=2, metavar=("PAPIER", "METER"), help="Restlänge einer Rolle in Metern")
+    p.add_argument("--checked", action="store_true", help="mit --roll: Rest gemessen, darf in die Reserve")
+    p.add_argument("--new", action="store_true", help="mit --roll: neue Rolle eingelegt")
+    p.add_argument("--sheets", nargs=3, metavar=("PAPIER", "FORMAT", "ANZAHL"), help="Anzahl Einzelblätter")
+    p.add_argument("--add", action="store_true", help="mit --sheets: dazuzählen statt setzen")
+    p = sub.add_parser("ui-password", help="Passwort für die Oberfläche setzen (nötig für Zugriff von anderen Geräten)")
+    p.add_argument("--remove", action="store_true", help="Passwort entfernen")
+    p = sub.add_parser("ui", help="Oberfläche für den Druck-PC im Browser öffnen")
+    p.add_argument("--port", type=int, default=8700)
+    p.add_argument("--host", default="127.0.0.1",
+                   help="0.0.0.0 = auch von anderen Geräten im Netz erreichbar (ohne Login!)")
+    p.add_argument("--no-browser", action="store_true", help="Browser nicht selbst öffnen")
     args = ap.parse_args(argv)
 
     if args.cmd == "printers":
         return cmd_printers(args)
+    if args.cmd == "ui":
+        from . import ui
+        cfg = load(args.config)          # fails early on a broken config
+        _setup_logging(cfg, console=False)
+        db.connect(cfg.paths.db).close()
+        return ui.serve(Path(args.config), args.host, args.port, not args.no_browser)
     cfg = load(args.config)
     _setup_logging(cfg)
     conn = db.connect(cfg.paths.db)
     handler = {"run": cmd_run, "status": cmd_status, "preview": cmd_preview, "papers": cmd_papers,
-               "set-paper": cmd_set_paper, "cleanup": cmd_cleanup, "release": cmd_release, "mark-printed": cmd_mark_printed}[args.cmd]
+               "set-paper": cmd_set_paper, "cleanup": cmd_cleanup, "release": cmd_release, "mark-printed": cmd_mark_printed,
+               "print-station": cmd_print_station, "stock": cmd_stock,
+               "ui-password": cmd_ui_password}[args.cmd]
     return handler(cfg, conn, args)

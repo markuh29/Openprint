@@ -24,7 +24,7 @@ from PIL import Image
 from autoprint import colorpipe
 from autoprint import db as print_db
 from autoprint import intake
-from autoprint.config import Config
+from autoprint.config import ONLINE_PAPER_FIELDS, PAPER_ID, Config, read_online_papers, write_online_papers
 
 UPLOAD_ID = re.compile(r"^[a-f0-9]{16}$")
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -135,13 +135,37 @@ def shop_papers(cfg: Config) -> list[dict]:
         o = saved.get(paper.id, {})
         prices = {**{k: float(v) for k, v in defaults.get(paper.id, {}).items()}, **o.get("prices", {})}
         complete = all(prices.get(f) for f in fmt_ids)
+        use = paper_use(paper, o, paper.id in defaults)
         out.append({"id": paper.id, "name": o.get("name") or paper.name,
                     "description": o.get("description", paper.description),
                     "prices": {f: prices.get(f) for f in fmt_ids},
-                    "active": bool(o.get("active", paper.id in defaults)) and complete,
+                    "use": use,
+                    "active": use == "shop" and complete,
                     "sale_cents": [price_cents(points, prices, w, h, step) for w, h in sizes] if complete else None,
-                    "roll_width_mm": paper.roll_width_mm, "icc": _icc_info(cfg, paper)})
+                    "roll_width_mm": paper.roll_width_mm, "roll": paper.roll, "source": paper.source,
+                    "intent": paper.intent,
+                    "queues": {k: getattr(paper, k) for k in QUEUE_FIELDS},
+                    "icc": _icc_info(cfg, paper)})
     return out
+
+
+USES = ("shop", "intern", "off")   # in the shop · only for internal events («Anlässe») · not used
+
+
+def paper_use(paper, saved: dict, priced: bool) -> str:
+    """What a paper is for: the admin's choice; before that papers.toml (intern = true) and prices."""
+    if saved.get("use") in USES:
+        return saved["use"]
+    if "active" in saved:                               # saved before «use» existed
+        return "shop" if saved["active"] else ("intern" if paper.intern else "off")
+    if paper.intern:
+        return "intern"
+    return "shop" if priced else "intern"
+
+
+def event_papers(cfg: Config) -> list[str]:
+    """Papers offered for events: those of the shop and the internal ones."""
+    return [p["id"] for p in shop_papers(cfg) if p["use"] != "off"]
 
 
 def _icc_info(cfg: Config, paper) -> dict | None:
@@ -184,12 +208,15 @@ def set_shop_papers(cfg: Config, data: list) -> list[dict]:
     for d in data:
         pid = d.get("id") if isinstance(d, dict) else None
         if pid not in known:
-            raise ShopError(f"Unbekanntes Papier «{pid}». Neue Papiere zuerst in papers.toml des Druckermodells eintragen.")
+            raise ShopError(f"Unbekanntes Papier «{pid}». Neue Papiere unten mit «Papier hinzufügen» anlegen.")
         name = str(d.get("name") or "").strip()[:80] or known[pid].name
+        use = d.get("use") if d.get("use") in USES else ("shop" if d.get("active") else "off")
+        if use == "shop" and not known[pid].roll:
+            raise ShopError(f"{name} gibt es nur als Einzelblatt: der Shop druckt auf der Rolle, also «nur intern»")
         prices = {}
         for f in fmts:
             raw = (d.get("prices") or {}).get(f["id"])
-            if raw in (None, "") and not d.get("active"):
+            if raw in (None, "") and use != "shop":
                 continue
             try:
                 chf = round(float(raw), 2)
@@ -198,7 +225,7 @@ def set_shop_papers(cfg: Config, data: list) -> list[dict]:
             if not 0.1 <= chf <= 10000:
                 raise ShopError(f"{name}: Preis für {f['name']} zwischen 0.10 und 10000 CHF")
             prices[f["id"]] = chf
-        clean[pid] = {"active": bool(d.get("active")), "name": name, "prices": prices,
+        clean[pid] = {"use": use, "active": use == "shop", "name": name, "prices": prices,
                       "description": str(d.get("description") or "").strip()[:300]}
     if not any(p["active"] for p in clean.values()):
         raise ShopError("Mindestens ein Papier muss im Shop angeboten werden")
@@ -208,6 +235,58 @@ def set_shop_papers(cfg: Config, data: list) -> list[dict]:
     tmp.write_text(json.dumps(clean, indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
     return shop_papers(cfg)
+
+
+QUEUE_FIELDS = ("windows_queue", "windows_queue_sheet", "windows_queue_borderless", "windows_queue_sheet_borderless")
+UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "é": "e", "è": "e", "à": "a"})
+
+
+def save_online_paper(cfg: Config, data: dict, paper_id: str | None = None) -> str:
+    """Add a paper in the admin (paper_id None) or change one added there. It goes to
+    steuerung/papiere.json; the printer PC knows it from its next run. Returns its id."""
+    if not isinstance(data, dict):
+        raise ShopError("Ungültige Angaben")
+    papers = read_online_papers(cfg.paths.control)
+    name = " ".join(str(data.get("name") or "").split())[:80]
+    if not name:
+        raise ShopError("Bitte einen Namen angeben")
+    if paper_id is None:
+        base = re.sub(r"[^a-z0-9]+", "-", name.lower().translate(UMLAUTS)).strip("-")[:34] or "papier"
+        if len(base) < 2:
+            base = f"papier-{base}"
+        paper_id, n = base, 1
+        while paper_id in cfg.papers or paper_id in papers:
+            n += 1
+            paper_id = f"{base}-{n}"
+        old = {"intern": True}                      # new papers start as «nur intern»
+    else:
+        if paper_id in cfg.papers and cfg.papers[paper_id].source != "online":
+            raise ShopError("Dieses Papier steht in papers.toml und wird dort geändert")
+        if paper_id not in papers:
+            raise ShopError("Unbekanntes Papier")
+        old = papers[paper_id]
+    if not PAPER_ID.match(paper_id):
+        raise ShopError("Ungültige Papier-Kennung")
+    model = cfg.model
+    if data.get("kind") == "sheet":
+        width = 0.0
+    else:
+        try:
+            width = round(float(data.get("roll_width_mm")), 1)
+        except (TypeError, ValueError):
+            raise ShopError("Rollenbreite in mm angeben (oder «nur Einzelblätter» wählen)") from None
+        if model and not model.roll_width_min_mm <= width <= model.roll_width_max_mm:
+            raise ShopError(f"Rollenbreite {width:g} mm passt nicht in den {model.name} "
+                            f"({model.roll_width_min_mm:g}–{model.roll_width_max_mm:g} mm)")
+    entry = {**{k: v for k, v in old.items() if k in ONLINE_PAPER_FIELDS}, "name": name, "roll_width_mm": width,
+             "description": str(data.get("description") or "").strip()[:300],
+             "intent": "perceptual" if data.get("intent") == "perceptual" else "relative"}
+    for k in QUEUE_FIELDS:
+        if k in data:
+            entry[k] = str(data.get(k) or "").strip()[:120]
+    papers[paper_id] = entry
+    write_online_papers(cfg, papers)
+    return paper_id
 
 
 def paper_name(cfg: Config, paper_id: str) -> str:

@@ -1,5 +1,6 @@
 """Delete old files from the shared folder so Google Drive does not fill up.
 
+Also deletes old manual jobs in the local folder (manual.cleanup).
 Never deleted: anything of a batch that is not finished ('unknown' needs a human),
 originals of items that are not printed yet, and anything outside the configured folders.
 """
@@ -82,6 +83,9 @@ def run(cfg: Config, conn: sqlite3.Connection, dry: bool = False, now: datetime 
             for entry in root.iterdir():
                 if time.time() - entry.stat().st_mtime > days * DAY:
                     _remove(entry, root, dry, removed)
+
+    from . import manual                       # manual jobs on the printer PC (local folder)
+    manual.cleanup(cfg, conn, dry, removed)
 
     for path in removed:
         log.info("%s %s", "Würde löschen:" if dry else "Gelöscht:", path)

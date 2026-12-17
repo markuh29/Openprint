@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anmelden · Admin</title>
+  <link rel="icon" href="/static/favicon.png">
+  <link rel="stylesheet" href="/static/shop.css">
+</head>
+<body class="admin">
+<main style="display:grid;place-items:center;min-height:80vh">
+  <form class="panel" id="f" style="width:min(360px,92vw)">
+    <h2 style="display:flex;gap:10px;align-items:center"><img src="/static/logo-mark.png" alt="" width="48" height="40">Admin</h2>
+    <label class="field">Passwort <input type="password" id="pw" autocomplete="current-password" autofocus required></label>
+    <button class="btn primary block">Anmelden</button>
+    <p class="warn small" id="msg"></p>
+  </form>
+</main>
+<script>
+document.getElementById('f').onsubmit = async (e) => {
+  e.preventDefault();
+  const res = await fetch('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: document.getElementById('pw').value }) });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok) {
+    const n = new URLSearchParams(location.search).get('next') || '/admin';
+    location.href = n.startsWith('/') && !n.startsWith('//') ? n : '/admin';
+  } else document.getElementById('msg').textContent = d.error || 'Anmelden fehlgeschlagen';
+};
+</script>
+</body>
+</html>

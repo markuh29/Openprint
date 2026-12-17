@@ -24,26 +24,30 @@ class SendFailed(RuntimeError):
         self.safe_to_retry = safe_to_retry  # True only if certainly nothing reached the printer
 
 
-def send(cfg: Config, paper: Paper, pdf: Path) -> str:
+def send(cfg: Config, paper: Paper, pdf: Path, sheet: bool = False, borderless: bool = False) -> str:
+    """sheet: a single sheet instead of the roll; borderless: printed without margins (manual
+    prints). Each needs its own driver queue on Windows."""
     backend = cfg.printer.backend
     if cfg.model and backend not in cfg.model.backends:
         raise SendFailed(f"{cfg.model.name} kann nicht per «{backend}» drucken", safe_to_retry=True)
     if backend == "dryrun":
         return f"Testlauf: nicht gedruckt, PDF liegt in {pdf.parent}"
     if backend == "windows":
-        return _send_windows(cfg, paper, pdf)
+        return _send_windows(cfg, paper, pdf, sheet, borderless)
     if backend == "direct":
         return _send_direct(cfg, pdf)
     raise SendFailed(f"Unbekanntes Backend '{backend}'", safe_to_retry=True)
 
 
-def _send_windows(cfg: Config, paper: Paper, pdf: Path) -> str:
-    if not paper.windows_queue:
-        raise SendFailed(f"Papier '{paper.id}' hat keine windows_queue", safe_to_retry=True)
+def _send_windows(cfg: Config, paper: Paper, pdf: Path, sheet: bool = False, borderless: bool = False) -> str:
+    key = "windows_queue" + ("_sheet" if sheet else "") + ("_borderless" if borderless else "")
+    queue = getattr(paper, key)
+    if not queue:
+        raise SendFailed(f"Papier '{paper.id}' hat keine {key} in papers.toml", safe_to_retry=True)
     exe = Path(cfg.printer.sumatra_path)
     if not exe.is_file():
         raise SendFailed(f"SumatraPDF nicht gefunden: {exe}", safe_to_retry=True)
-    cmd = [str(exe), "-print-to", paper.windows_queue, "-print-settings", "noscale",
+    cmd = [str(exe), "-print-to", queue, "-print-settings", "noscale",
            "-silent", "-exit-when-done", str(pdf)]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
@@ -51,7 +55,7 @@ def _send_windows(cfg: Config, paper: Paper, pdf: Path) -> str:
         raise SendFailed("SumatraPDF hat nach 30 Minuten nicht geantwortet", safe_to_retry=False) from None
     if proc.returncode != 0:
         raise SendFailed(f"SumatraPDF Fehler {proc.returncode}: {proc.stderr.strip()}", safe_to_retry=False)
-    return f"An Windows-Warteschlange '{paper.windows_queue}' übergeben"
+    return f"An Windows-Warteschlange '{queue}' übergeben"
 
 
 def _send_direct(cfg: Config, pdf: Path) -> str:

@@ -1,20 +1,24 @@
-"""Shop prototype: storefront (/), admin (/admin) and their JSON API.
+"""Shop prototype: storefront (/), admin (/admin, /admin/anlaesse) and their JSON API.
 
-Local development only (binds to 127.0.0.1, admin has no login). The print side cannot tell
-these orders from any other source: paid orders arrive in the inbox as image + JSON.
+Local development (binds to 127.0.0.1). The admin has no login unless the environment variable
+OPENPRINT_ADMIN_PASSWORD is set: then everything but the storefront and the guest page (/e/<code>)
+needs it. The print side cannot tell these orders from any other source: paid orders arrive in
+the inbox as image + JSON.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import secrets
 import shutil
 import sys
+import time
 from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from flask import Flask, abort, jsonify, redirect, request, send_file, send_from_directory, session
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -22,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 from autoprint import backends, colorpipe, db, intake, planner, render, runner  # noqa: E402
 from autoprint.config import Layout, Paper, Triggers, load, write_trigger_overrides  # noqa: E402
 
-from . import payments, store  # noqa: E402
+from . import events, payments, store  # noqa: E402
 
 CONFIG_PATH = os.environ.get("AUTOPRINT_CONFIG", str(ROOT / "config.toml"))
 ALLOWED = {".jpg", ".jpeg", ".tif", ".tiff", ".png"}
@@ -30,6 +34,61 @@ PREVIEW_PX = 1600
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024
+app.config["AUTOPRINT_CONFIG"] = CONFIG_PATH
+app.config["SECRET_KEY"] = os.environ.get("OPENPRINT_SECRET_KEY") or secrets.token_hex(32)
+app.config["SESSION_COOKIE_SAMESITE"] = "Strict"
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.register_blueprint(events.bp)
+
+# ---------------------------------------------------------------- admin login (optional)
+# Without OPENPRINT_ADMIN_PASSWORD the admin is open (local prototype). With it, only these are public:
+PUBLIC_PREFIXES = ("/static/", "/api/config", "/api/upload", "/uploads/", "/api/quote", "/api/checkout",
+                   "/api/orders/", "/shop-thumbs/", "/api/pickup/", "/e/", "/api/einreichen/", "/admin/login",
+                   "/api/admin/login")
+_failures: dict[str, tuple[int, float]] = {}
+
+
+def _admin_password() -> str:
+    return os.environ.get("OPENPRINT_ADMIN_PASSWORD", "")
+
+
+@app.before_request
+def admin_gate():
+    if not _admin_password() or request.path == "/" or request.path.startswith(PUBLIC_PREFIXES):
+        return None
+    if session.get("admin"):
+        return None
+    if request.path.startswith("/api/") or request.method != "GET":
+        return jsonify({"error": "Bitte anmelden", "login": True}), 401
+    return redirect("/admin/login?next=" + request.path)
+
+
+@app.get("/admin/login")
+def admin_login_page():
+    return send_from_directory(app.static_folder, "login.html")
+
+
+@app.post("/api/admin/login")
+def admin_login():
+    ip = request.remote_addr or "?"
+    n, until = _failures.get(ip, (0, 0.0))
+    if n >= 5 and until > time.time():
+        return error(f"Zu viele Versuche. Bitte {until - time.time():.0f} Sekunden warten.", 429)
+    password = str((request.get_json(silent=True) or {}).get("password", ""))
+    if not _admin_password() or not hmac.compare_digest(password.encode(), _admin_password().encode()):
+        _failures[ip] = (n + 1, time.time() + 60)
+        time.sleep(1)
+        return error("Falsches Passwort", 401)
+    _failures.pop(ip, None)
+    session.clear()
+    session["admin"] = True
+    return jsonify({"ok": True})
+
+
+@app.post("/api/admin/logout")
+def admin_logout():
+    session.clear()
+    return jsonify({"ok": True})
 
 
 def cfg():
@@ -205,6 +264,24 @@ def api_admin_papers_set():
     c = cfg()
     papers = store.set_shop_papers(c, (request.get_json(silent=True) or {}).get("papers"))
     return jsonify({"papers": papers, "points": store.price_points(c),
+                    "sizes": store.settings(c, with_prices=False)["sizes"]})
+
+
+@app.post("/api/admin/papers/new")
+def admin_paper_new():
+    """Add a paper (it starts as «nur intern»; ICC profile and prices afterwards)."""
+    pid = store.save_online_paper(cfg(), request.get_json(silent=True) or {})
+    c = cfg()                                       # re-read: the new paper is in it now
+    return jsonify({"id": pid, "papers": store.shop_papers(c), "points": store.price_points(c),
+                    "sizes": store.settings(c, with_prices=False)["sizes"]})
+
+
+@app.put("/api/admin/papers/<paper_id>/details")
+def admin_paper_details(paper_id):
+    """Change roll width, printer queues etc. of a paper added in the admin."""
+    store.save_online_paper(cfg(), request.get_json(silent=True) or {}, paper_id)
+    c = cfg()
+    return jsonify({"papers": store.shop_papers(c), "points": store.price_points(c),
                     "sizes": store.settings(c, with_prices=False)["sizes"]})
 
 

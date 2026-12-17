@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Druck-PC · OpenPrint</title>
+<link rel="icon" href="/logo.png">
+<style>
+:root {
+  --ink: #1c1c1a; --muted: #6d6b66; --line: #e4e1da; --bg: #faf8f4; --card: #fff;
+  --accent: #2f4a3f; --accent-soft: #e8eee9; --warn: #9a4a00; --warn-soft: #fbf1e6;
+  --bad: #b3261e; --bad-soft: #fbeaea; --good: #1e6b3a; --good-soft: #e6f2ea; --radius: 12px;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); line-height: 1.5; }
+header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 16px; padding: 12px 28px;
+  background: rgba(250, 248, 244, .94); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+.logo { font-family: var(--serif); font-size: 22px; display: inline-flex; align-items: center; gap: 10px; }
+.logo img { width: 48px; height: 40px; }
+header .sub { color: var(--muted); font-size: 14px; flex: 1; }
+header nav { display: flex; gap: 18px; }
+header nav a { color: var(--ink); text-decoration: none; font-size: 15px; padding: 4px 0; border-bottom: 2px solid transparent; }
+header nav a.active, header nav a:hover { border-color: var(--accent); }
+main { max-width: 1280px; margin: 0 auto; padding: 20px 28px 60px; }
+h2 { font-size: 17px; margin: 0 0 12px; }
+.muted { color: var(--muted); } .small { font-size: 13px; }
+[hidden] { display: none !important; }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
+.col { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
+.btn { border: 1px solid var(--accent); border-radius: 999px; padding: 8px 16px; font: inherit; font-size: 14px;
+  font-weight: 600; cursor: pointer; background: transparent; color: var(--accent); text-decoration: none; display: inline-block; }
+.btn.primary { background: var(--accent); color: #fff; }
+.btn.danger { border-color: var(--bad); color: var(--bad); }
+.btn.small { padding: 4px 10px; font-size: 12px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+select { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.alerts { display: grid; gap: 8px; margin-bottom: 20px; }
+.alert { padding: 10px 14px; border-radius: 10px; font-size: 14px; }
+.alert.bad { background: var(--bad-soft); color: var(--bad); }
+.alert.warn { background: var(--warn-soft); color: var(--warn); }
+.alert.info { background: var(--accent-soft); color: var(--accent); }
+.alert.good { background: var(--good-soft); color: var(--good); }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; font-size: 14px; }
+dl.facts dt { color: var(--muted); } dl.facts dd { margin: 0; overflow-wrap: anywhere; }
+.data { width: 100%; border-collapse: collapse; font-size: 13px; }
+.data th, .data td { text-align: left; padding: 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.data th { color: var(--muted); font-weight: 500; }
+.data td.num, .data th.num { text-align: right; }
+pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+.box { background: var(--bg); border-radius: 8px; padding: 10px 12px; }
+.log { max-height: 420px; overflow: auto; }
+.log .ERROR { color: var(--bad); } .log .WARNING { color: var(--warn); }
+.batches { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; }
+.batch { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+.batch.st-unknown, .batch.st-failed { border-color: #d9a08a; }
+.batch.st-discarded { opacity: .6; }
+.batch .img { display: block; background: #e6e2d9; padding: 8px; max-height: 260px; overflow: hidden; text-align: center; }
+.batch .img img { width: 100%; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.15); }
+.batch .img.empty { color: var(--muted); font-size: 12px; padding: 30px 8px; }
+.batch .cap { padding: 8px 10px; font-size: 12px; display: grid; gap: 2px; }
+.batch .cap strong { font-size: 12px; word-break: break-all; }
+.tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }
+.tag.sent { background: var(--good-soft); color: var(--good); }
+.tag.unknown, .tag.failed { background: var(--bad-soft); color: var(--bad); }
+.tag.discarded { background: #eee; color: #666; }
+.held-group { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+.held-group h3 { font-size: 14px; margin: 0 0 6px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.held-group h3 span { flex: 1; }
+.preview-img { max-height: 360px; overflow: auto; background: #e6e2d9; border-radius: 8px; padding: 10px; text-align: center; margin-top: 10px; }
+.preview-img img { max-width: 320px; width: 100%; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.15); }
+.stock-row { border-top: 1px solid var(--line); padding: 10px 0; display: grid; gap: 6px; }
+.stock-row:first-of-type { border-top: 0; }
+.stock-row h3 { margin: 0; font-size: 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.stock-row h3 span.grow { flex: 1; }
+.tag.ok { background: var(--good-soft); color: var(--good); }
+.tag.knapp, .tag.reserve { background: var(--warn-soft); color: var(--warn); }
+.tag.leer, .tag.unbekannt { background: var(--bad-soft); color: var(--bad); }
+.meter { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; position: relative; }
+.meter i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+.meter b { position: absolute; inset: 0 auto 0 0; background: rgba(154, 74, 0, .35); }
+.inline { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; }
+input.num { width: 90px; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
+#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff;
+  padding: 10px 18px; border-radius: 10px; font-size: 14px; max-width: 90vw; }
+#toast.bad { background: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo"><img src="/logo.png" alt="" onerror="this.remove()">Druck-PC</span>
+  <nav><a href="/" class="active">Übersicht</a><a href="/station">Druckstation <span class="tag" id="stationCount" hidden></span></a></nav>
+  <span class="sub" id="printer"></span>
+  <span class="muted small" id="stamp"></span>
+  <button class="btn" id="reload" type="button">Aktualisieren</button>
+  <button class="btn" id="logout" type="button" hidden>Abmelden</button>
+</header>
+<main>
+  <div class="alerts" id="alerts"></div>
+  <div class="grid">
+    <div class="col">
+      <section class="panel">
+        <h2>Übersicht</h2>
+        <dl class="facts" id="facts"></dl>
+      </section>
+
+      <section class="panel">
+        <h2>Papier</h2>
+        <p class="small muted" style="margin-top:0">Nach jedem Rollenwechsel hier das neue Papier setzen. Gedruckt wird nur, was zum eingelegten Papier passt.</p>
+        <div class="buttons">
+          <select id="paper"></select>
+          <span class="inline">Restlänge <input class="num" id="paperRoll" type="number" min="0" step="0.1" placeholder="Meter"> m</span>
+          <label class="inline"><input type="checkbox" id="paperNew"> neue Rolle</label>
+          <button class="btn primary" id="savePaper" type="button">Papier setzen</button>
+        </div>
+        <p class="small muted" style="margin:8px 0 0">Restlänge: steht nach dem Einlegen auf dem Display des Druckers (Canon zählt mit, wenn «Restmenge verwalten» an ist). Leer lassen = der Rest dieser Rolle bleibt wie bisher.</p>
+      </section>
+
+      <section class="panel">
+        <h2>Lager</h2>
+        <p class="small muted" style="margin-top:0" id="stockInfo"></p>
+        <div id="stock"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Aktionen</h2>
+        <div class="buttons">
+          <button class="btn" type="button" data-job="run" title="Wie der Zeitplaner: Eingang übernehmen, Anforderungen aus dem Admin ausführen, zur Prüfzeit entscheiden">Lauf starten</button>
+          <button class="btn" type="button" data-job="preview" title="Layout des nächsten Drucklaufs als PDF/PNG, ohne etwas zu drucken">Vorschau bauen</button>
+          <button class="btn danger" type="button" data-job="force" title="Alles für das eingelegte Papier sofort drucken">Jetzt drucken</button>
+        </div>
+        <div id="job" hidden style="margin-top:12px">
+          <p class="small" style="margin:0 0 6px"><strong id="jobTitle"></strong> <span class="muted" id="jobState"></span></p>
+          <div class="box"><pre id="jobOut"></pre></div>
+        </div>
+        <div id="previewBox" hidden>
+          <p class="small muted" style="margin:14px 0 0" id="previewInfo"></p>
+          <div class="preview-img"><a id="previewLink" target="_blank"><img id="previewImg" alt="Vorschau"></a></div>
+        </div>
+      </section>
+
+      <section class="panel" id="heldPanel" hidden>
+        <h2>Braucht dich</h2>
+        <p class="small muted" style="margin:0">Zurückgestellte Drucke werden nicht automatisch gedruckt.
+          Bei unklarem Status zuerst am Drucker nachsehen, ob der Batch herausgekommen ist.</p>
+        <div id="held"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Warteschlange</h2>
+        <table class="data">
+          <thead><tr><th>Papier</th><th class="num">wartet</th><th class="num">im Batch</th><th class="num">zurückgestellt</th><th class="num">gedruckt</th></tr></thead>
+          <tbody id="counts"></tbody>
+        </table>
+      </section>
+
+      <section class="panel">
+        <h2>Nächste Druckläufe</h2>
+        <div class="box"><pre id="plan" class="muted">wird berechnet …</pre></div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="panel">
+        <h2>Letzte Batches</h2>
+        <div class="batches" id="batches"></div>
+      </section>
+
+      <section class="panel">
+        <div class="buttons" style="justify-content:space-between;margin:0 0 10px">
+          <h2 style="margin:0">Protokoll</h2>
+          <label class="small muted"><input type="checkbox" id="onlyProblems"> nur Warnungen und Fehler</label>
+        </div>
+        <div class="box log" id="logBox"><pre id="log"></pre></div>
+      </section>
+    </div>
+  </div>
+</main>
+<div id="toast" hidden></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const STATUS = { sent: "gedruckt", sending: "wird gesendet", building: "wird gebaut", failed: "fehlgeschlagen",
+                 unknown: "unklar", discarded: "verworfen" };
+let state = null, lastJobEnded = null, toastTimer = null;
+
+function when(iso, withDate = true) {
+  if (!iso) return "–";
+  const d = new Date(iso);
+  if (isNaN(d)) return esc(iso);
+  const today = new Date().toDateString() === d.toDateString();
+  const time = d.toLocaleTimeString("de-CH", { hour: "2-digit", minute: "2-digit" });
+  if (today) return "heute " + time;
+  return withDate ? d.toLocaleDateString("de-CH", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" }) + " " + time : time;
+}
+function ago(iso) {
+  if (!iso) return "";
+  const min = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (min < 1) return "gerade eben";
+  if (min < 60) return `vor ${min} Min.`;
+  if (min < 48 * 60) return `vor ${Math.round(min / 60)} Std.`;
+  return `vor ${Math.round(min / 1440)} Tagen`;
+}
+function paperName(id) {
+  const p = (state?.papers || []).find((x) => x.id === id);
+  return p ? p.name : id;
+}
+function toast(msg, bad = false) {
+  const t = $("toast");
+  t.textContent = msg; t.className = bad ? "bad" : ""; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), bad ? 7000 : 3500);
+}
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.login) { location.href = "/login?next=" + encodeURIComponent(location.pathname); throw new Error("Bitte anmelden"); }
+  if (!res.ok) throw new Error(data.error || `Fehler ${res.status}`);
+  return data;
+}
+
+// ------------------------------------------------------------ rendering
+function renderAlerts(s) {
+  const a = [];
+  if (s.scheduler_late) a.push(["bad", s.last_tick_at
+    ? `Der Zeitplaner hat seit ${ago(s.last_tick_at).replace("vor ", "")} keinen Lauf gemacht (letzter: ${when(s.last_tick_at)}). Läuft die Aufgabenplanung bzw. cron?`
+    : "Noch kein Lauf durch den Zeitplaner aufgezeichnet. Ist die Aufgabenplanung bzw. cron eingerichtet?"]);
+  if (s.lock_active) a.push(["info", "Ein Lauf ist gerade aktiv."]);
+  for (const c of s.paper_change) a.push(["warn", `Papier wechseln: ${esc(paperName(c.paper_id))} wird für die Abholung am ${esc(c.due)} gebraucht.`]);
+  const unknown = s.batches.filter((b) => b.status === "unknown").length;
+  if (s.held.length) a.push(["bad", `${s.held.length} Druck(e) zurückgestellt${unknown ? `, ${unknown} Batch(es) mit unklarem Status` : ""}: siehe «Braucht dich».`]);
+  const r = s.requests;
+  if (r.print_now) a.push(["info", `«Jetzt drucken» aus dem Admin angefordert (${when(r.print_now.requested_at)}): der nächste Lauf druckt.`]);
+  if (r.orders.length) a.push(["info", `Sofort drucken angefordert: Bestellung ${r.orders.map(esc).join(", ")}`]);
+  if (r.dates.length) a.push(["info", `Druckfile für Abholtermin angefordert: ${r.dates.map(esc).join(", ")}`]);
+  if (r.reprints) a.push(["info", `${r.reprints} Nachdruck(e) angefordert: werden beim nächsten Lauf angelegt.`]);
+  if (s.print_planned_at) a.push(["warn", `Druck geplant um ${when(s.print_planned_at)}. Späte Bestellungen kommen noch mit.`]);
+  if (s.stock?.blocked) a.push(["bad", `Wartet auf Papier: ${esc(s.stock.blocked.message)}`]);
+  for (const p of s.stock?.papers || []) {
+    if (p.state === "unbekannt" && s.stock.required) a.push(["warn", `Lager: Restlänge der Rolle ${esc(p.name)} ist nicht eingetragen. Ohne sie wird auf diesem Papier nichts gedruckt.`]);
+    else if (p.state === "reserve" || p.state === "leer") a.push(["warn", `Rolle ${esc(p.name)}: nur noch ${(p.roll.remaining_mm / 1000).toFixed(2)} m, in der Reserve. Neue Rolle bereitlegen.`]);
+  }
+  if (s.station_waiting) a.push(["info", `Druckstation: ${s.station_waiting} freigegebene(r) Auftrag/Aufträge von Anlässen warten auf Bestätigung. <a href="/station">Zur Druckstation</a>`]);
+  if (s.backend === "dryrun") a.push(["warn", "Testbetrieb (backend = \"dryrun\"): es wird nichts an den Drucker gesendet."]);
+  $("alerts").innerHTML = a.map(([k, m]) => `<div class="alert ${k}">${m}</div>`).join("");
+}
+
+function renderFacts(s) {
+  const t = s.triggers;
+  const rows = [
+    ["Eingelegtes Papier", esc(paperName(s.loaded_paper))],
+    ["Letzter Lauf", s.last_tick_at ? `${when(s.last_tick_at)} <span class="muted">(${ago(s.last_tick_at)})</span>` : "–"],
+    ["Ergebnis", esc(s.last_run_message || "–")],
+    ["Letzter Druck", when(s.last_print_at)],
+    ["Nächste Prüfung", when(s.next_check)],
+    ["Nächster Drucklauf", s.next_run_at ? when(s.next_run_at) : "wird bei der ersten Prüfung festgelegt"],
+    ["Rhythmus", `alle ${t.print_interval_days} Tage, Prüfzeit ${esc(t.check_times.join(", ") || "jeder Lauf")}, `
+      + `Nachfrist ${t.final_check_minutes} Min., Puffer ${t.due_margin_days} Tage, Düsenpflege ${t.maintenance ? "an" : "aus"}`
+      + (t.from_admin ? ' <span class="muted">(im Admin geändert)</span>' : "")],
+  ];
+  $("facts").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+}
+
+function renderPaper(s) {
+  const sel = $("paper");
+  if (document.activeElement === sel) return;      // do not reset a choice being made
+  sel.innerHTML = s.papers.map((p) => `<option value="${esc(p.id)}" ${p.id === s.loaded_paper ? "selected" : ""}>${esc(p.name)} (${p.roll_width_mm} mm)</option>`).join("");
+}
+
+const m = (mm) => (mm / 1000).toFixed(2) + " m";
+function renderStock(s) {
+  const st = s.stock;
+  if (!st) return;
+  $("stationCount").hidden = !s.station_waiting;
+  $("stationCount").textContent = s.station_waiting || "";
+  $("stockInfo").textContent = `Jeder Druck wird abgezogen. Die letzten ${st.reserve_mm / 1000} m einer Rolle werden nur bedruckt, `
+    + `wenn jemand den Rest gemessen und als «geprüft» eingetragen hat (gilt für einen Druck).`;
+  if (document.activeElement?.closest?.("#stock")) return;     // do not redraw while typing
+  const LABEL = { ok: "ok", knapp: "knapp", reserve: "Reserve", leer: "leer", unbekannt: "nicht eingetragen", blatt: "nur Einzelblätter" };
+  $("stock").innerHTML = st.papers.map((p) => {
+    const r = p.roll;
+    const meter = r ? `<div class="meter" title="${m(r.remaining_mm)}"><i style="width:${Math.min(100, r.remaining_mm / 300)}%"></i>`
+      + `<b style="width:${Math.min(100, st.reserve_mm / 300)}%"></b></div>` : "";
+    const sheets = p.sheets.length ? p.sheets.map((x) => `${esc(x.name)}: <strong>${x.count}</strong>`).join(" · ") : '<span class="muted">keine Blätter eingetragen</span>';
+    return `<div class="stock-row" data-paper="${esc(p.paper)}">
+      <h3><span class="grow">${esc(p.name)} <span class="muted small">${p.has_roll ? p.roll_width_mm + " mm" : ""}</span></span>
+        <span class="tag ${p.state}">${LABEL[p.state] || p.state}</span>
+        <span>${r ? m(r.remaining_mm) : "–"}</span></h3>
+      ${meter}
+      ${r?.checked_mm != null ? `<span class="small" style="color:var(--warn)">Rest geprüft: ${m(r.checked_mm)}, der nächste Druck darf in die Reserve.</span>` : ""}
+      <span class="small">Blätter: ${sheets}</span>
+      <details><summary>Ändern</summary>
+        ${p.has_roll ? `<div class="inline" style="margin-top:6px">Rolle: <input class="num" data-k="m" type="number" min="0" step="0.01" placeholder="Meter"> m
+          <label class="inline"><input type="checkbox" data-k="new_roll"> neue Rolle</label>
+          <label class="inline" title="Rest von Hand gemessen: erlaubt einen Druck in die Reserve"><input type="checkbox" data-k="checked"> Rest gemessen (geprüft)</label>
+          <button class="btn small primary" data-stock="roll" type="button">Rolle eintragen</button></div>` : ""}
+        <div class="inline" style="margin-top:6px">Blätter: <select data-k="format">${st.formats.map((f) => `<option value="${esc(f.id)}">${esc(f.name)}</option>`).join("")}</select>
+          <input class="num" data-k="count" type="number" step="1" placeholder="Anzahl">
+          <label class="inline"><input type="checkbox" data-k="add" checked> dazuzählen</label>
+          <button class="btn small primary" data-stock="sheets" type="button">Blätter eintragen</button></div>
+      </details></div>`;
+  }).join("");
+}
+
+function renderCounts(s) {
+  const ids = [...new Set([s.loaded_paper, ...Object.keys(s.counts)])].filter((id) => s.counts[id]);
+  $("counts").innerHTML = ids.length ? ids.map((id) => {
+    const c = s.counts[id] || {};
+    return `<tr><td>${esc(paperName(id))}${id === s.loaded_paper ? ' <span class="tag">eingelegt</span>' : ""}</td>`
+      + ["queued", "batched", "held", "printed"].map((k) => `<td class="num">${c[k] || 0}</td>`).join("") + "</tr>";
+  }).join("") : '<tr><td colspan="5" class="muted">Noch keine Drucke.</td></tr>';
+}
+
+function renderHeld(s) {
+  const unknown = s.batches.filter((b) => b.status === "unknown");
+  $("heldPanel").hidden = !s.held.length && !unknown.length;
+  const groups = new Map();
+  for (const b of unknown) groups.set(b.batch_id, []);
+  for (const h of s.held) {
+    const key = h.batch_id || "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(h);
+  }
+  $("held").innerHTML = [...groups].map(([batch, items]) => {
+    const b = s.batches.find((x) => x.batch_id === batch);
+    const isUnknown = b?.status === "unknown";
+    const head = batch
+      ? `<h3><span>Batch ${esc(batch)} ${b ? `<span class="tag ${b.status}">${STATUS[b.status] || b.status}</span>` : ""}</span>`
+        + (isUnknown ? `<button class="btn small primary" data-printed="${esc(batch)}" type="button">Wurde gedruckt</button>`
+          + `<button class="btn small" data-release="${esc(batch)}" type="button">Nicht gedruckt: wieder einreihen</button>`
+          : `<button class="btn small" data-release="${esc(batch)}" type="button">Alle wieder einreihen</button>`) + "</h3>"
+        + (b?.error ? `<p class="small" style="margin:0 0 6px;color:var(--bad)">${esc(b.error)}</p>` : "")
+      : "<h3><span>Ohne Batch</span></h3>";
+    const rows = items.map((h) => `<tr><td>${esc(h.item_id)}</td><td>${esc(h.order_id)}</td>`
+      + `<td>${h.width_mm}×${h.height_mm} mm</td><td>${esc(h.due || "")}</td><td>${esc(h.note || "")}</td>`
+      + `<td>${isUnknown ? "" : `<button class="btn small" data-release="${esc(h.item_id)}" type="button">einreihen</button>`}</td></tr>`).join("");
+    return `<div class="held-group">${head}${items.length ? `<table class="data"><thead><tr><th>Druck</th><th>Bestellung</th><th>Format</th><th>Abholung</th><th>Grund</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : ""}</div>`;
+  }).join("");
+}
+
+function renderBatches(s) {
+  $("batches").innerHTML = s.batches.length ? s.batches.map((b) => {
+    const id = encodeURIComponent(b.batch_id);
+    const img = b.preview
+      ? `<a class="img" href="${b.pdf ? `/batch/${id}/pdf` : `/batch/${id}/preview`}" target="_blank" title="${b.pdf ? "PDF öffnen" : "Bild öffnen"}"><img loading="lazy" src="/batch/${id}/preview" alt=""></a>`
+      : `<div class="img empty">${b.pdf ? "kein Vorschaubild" : "Dateien schon aufgeräumt"}</div>`;
+    return `<figure class="batch st-${esc(b.status)}" style="margin:0">${img}<div class="cap">`
+      + `<strong>${esc(b.batch_id)}</strong>`
+      + `<span><span class="tag ${esc(b.status)}">${STATUS[b.status] || esc(b.status)}</span> ${when(b.sent_at || b.created_at)}</span>`
+      + `<span class="muted">${esc(paperName(b.paper_id))} · ${b.items} Drucke · ${Math.round(b.length_mm || 0)} mm · ${Math.round((b.efficiency || 0) * 100)}%</span>`
+      + (b.reason ? `<span class="muted">${esc(b.reason)}</span>` : "")
+      + (b.error ? `<span style="color:var(--bad)">${esc(b.error)}</span>` : "")
+      + (b.pdf ? `<a href="/batch/${id}/pdf" target="_blank">PDF öffnen</a>` : "")
+      + "</div></figure>";
+  }).join("") : '<p class="muted small" style="margin:0">Noch keine Batches.</p>';
+}
+
+function renderPreview(s) {
+  const p = s.latest_preview;
+  $("previewBox").hidden = !p;
+  if (!p) return;
+  $("previewInfo").textContent = `Letzte Vorschau: ${when(p.at)}`;
+  if ($("previewImg").getAttribute("src") !== p.png) $("previewImg").src = p.png;
+  $("previewLink").href = p.pdf || p.png;
+}
+
+function renderJob(job) {
+  const busy = job.running;
+  document.querySelectorAll("[data-job]").forEach((b) => (b.disabled = busy));
+  if (!job.kind) return;
+  $("job").hidden = false;
+  $("jobTitle").textContent = job.label;
+  $("jobState").textContent = busy ? `läuft seit ${when(job.started)} …`
+    : `fertig ${when(job.ended)}${job.code ? ` (Fehlercode ${job.code})` : ""}`;
+  $("jobOut").textContent = job.output || (busy ? "…" : "(keine Ausgabe)");
+  if (!busy && job.ended && job.ended !== lastJobEnded) {
+    const first = lastJobEnded === null;
+    lastJobEnded = job.ended;
+    if (!first) { refresh(); loadPlan(); loadLog(); }
+  }
+  if (busy) setTimeout(pollJob, 1000);
+}
+
+// ------------------------------------------------------------ loading
+async function refresh() {
+  try {
+    state = await api("/api/status");
+    $("printer").textContent = state.printer ? `${state.printer.name} · Senden: ${state.backend}` : "";
+    $("logout").hidden = !state.auth?.password;
+    $("stamp").textContent = "Stand " + new Date().toLocaleTimeString("de-CH");
+    renderAlerts(state); renderFacts(state); renderPaper(state); renderCounts(state); renderStock(state);
+    renderHeld(state); renderBatches(state); renderPreview(state); renderJob(state.job);
+  } catch (e) {
+    $("alerts").innerHTML = `<div class="alert bad">Keine Verbindung zur Oberfläche: ${esc(e.message)}. Läuft «python -m autoprint ui» noch?</div>`;
+  }
+}
+async function pollJob() {
+  try { renderJob(await api("/api/job")); } catch (e) { setTimeout(pollJob, 3000); }
+}
+async function loadPlan() {
+  $("plan").classList.add("muted");
+  try {
+    const d = await api("/api/plan");
+    $("plan").textContent = d.lines.join("\n").trim();
+    $("plan").classList.remove("muted");
+  } catch (e) { $("plan").textContent = "Planung nicht möglich: " + e.message; }
+}
+async function loadLog() {
+  try {
+    const d = await api("/api/log");
+    const box = $("logBox");
+    const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+    const only = $("onlyProblems").checked;
+    $("log").innerHTML = d.lines.filter((l) => !only || /\b(WARNING|ERROR)\b/.test(l)).map((l) => {
+      const lvl = (l.match(/\b(ERROR|WARNING)\b/) || [""])[0];
+      return `<span class="${lvl}">${esc(l)}</span>`;
+    }).join("\n") || '<span class="muted">Noch kein Protokoll.</span>';
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  } catch (e) { /* the status shows the connection problem */ }
+}
+
+// ------------------------------------------------------------ actions
+async function act(path, body, confirmText) {
+  if (confirmText && !confirm(confirmText)) return;
+  try {
+    const d = await api(path, body);
+    toast(d.message || "Erledigt");
+    await refresh(); loadPlan(); loadLog();
+  } catch (e) { toast(e.message, true); }
+}
+$("savePaper").onclick = async () => {
+  const paper = $("paper").value, roll_m = $("paperRoll").value, new_roll = $("paperNew").checked;
+  if (paper === state?.loaded_paper && !roll_m) return toast("Dieses Papier ist schon gesetzt.");
+  await act("/api/paper", { paper, roll_m, new_roll },
+    `Ist jetzt «${paperName(paper)}» eingelegt?` + (roll_m ? ` Restlänge ${roll_m} m.` : ""));
+  $("paperRoll").value = ""; $("paperNew").checked = false;
+};
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("button");
+  if (!t) return;
+  if (t.dataset.release) act("/api/release", { id: t.dataset.release },
+    `${t.dataset.release} wieder in die Warteschlange? Die Drucke werden dann beim nächsten Drucklauf erneut gedruckt.`);
+  if (t.dataset.printed) act("/api/mark-printed", { batch_id: t.dataset.printed },
+    `Ist Batch ${t.dataset.printed} wirklich vollständig aus dem Drucker gekommen?`);
+  if (t.dataset.job) startJob(t.dataset.job);
+  if (t.dataset.stock) {
+    const row = t.closest("[data-paper]"), v = (k) => row.querySelector(`[data-k="${k}"]`);
+    const body = { kind: t.dataset.stock, paper: row.dataset.paper };
+    if (body.kind === "roll") Object.assign(body, { m: v("m").value, new_roll: v("new_roll").checked, checked: v("checked").checked });
+    else Object.assign(body, { format: v("format").value, count: v("count").value, add: v("add").checked });
+    if ((body.kind === "roll" && body.m === "") || (body.kind === "sheets" && body.count === "")) return toast("Bitte eine Zahl eingeben.", true);
+    document.activeElement?.blur();
+    act("/api/stock", body, body.checked ? `Rest von ${body.m} m wirklich gemessen? Der nächste Druck darf dann in die Reserve.` : null);
+  }
+});
+async function startJob(kind) {
+  if (kind === "force" && !confirm(`Jetzt alles für «${paperName(state?.loaded_paper)}» drucken, ohne auf den Drucklauf zu warten?`)) return;
+  try { renderJob((await api("/api/job", { kind })).job); } catch (e) { toast(e.message, true); }
+}
+$("reload").onclick = () => { refresh(); loadPlan(); loadLog(); };
+$("onlyProblems").onchange = loadLog;
+$("logout").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.href = "/login"; };
+
+refresh().then(loadPlan);
+loadLog();
+setInterval(refresh, 15000);
+setInterval(loadLog, 15000);
+setInterval(loadPlan, 5 * 60000);
+</script>
+</body>
+</html>

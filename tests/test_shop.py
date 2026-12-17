@@ -36,6 +36,13 @@ class ShopApiTests(unittest.TestCase):
         os.environ["AUTOPRINT_CONFIG"] = str(self.dir / "config.toml")
         import shop.app
         self.app = importlib.reload(shop.app).app.test_client()
+        from autoprint import db, stock
+        from autoprint.config import load
+        self.cfg = load(self.dir / "config.toml")
+        conn = db.connect(self.cfg.paths.db)
+        for paper in self.cfg.papers:          # plenty of paper on every roll
+            stock.set_roll(self.cfg, conn, paper, 100_000)
+        conn.close()
         r = self.app.post("/api/admin/pickup", json={"lead_days": 7, "days": [
             {"date": self.day(8), "windows": "10:00-12:00, 14:00-17:00"}, {"date": self.day(24), "windows": ["09:00-11:00"]}]})
         self.assertEqual(r.status_code, 200, r.json)
@@ -363,7 +370,7 @@ class ShopApiTests(unittest.TestCase):
         self.assertEqual(len(r["papers"][0]["sale_cents"]), len(r["sizes"]))
         papers = r["papers"]
         rag = next(p for p in papers if p["id"] == "hfa-photorag-308")
-        rag.update(active=False)
+        rag.update(use="intern")
         luster = next(p for p in papers if p["id"] == "canon-pro-luster")
         luster.update(name="Photo Paper Luster", prices={**luster["prices"], "10x15": 2})
         r = self.app.post("/api/admin/papers", json={"papers": papers})
@@ -377,12 +384,102 @@ class ShopApiTests(unittest.TestCase):
         q = self.app.post("/api/quote", json={"lines": [self.line(up, paper="hfa-photorag-308")]}).json
         self.assertIn("nicht erhältlich", q["lines"][0]["error"])
 
-        luster.update(active=False)
+        self.assertEqual(self.app.get("/api/admin/papers").json["papers"][1]["use"], "intern")
+        luster.update(use="off")
         self.assertIn("Mindestens ein Papier", self.app.post("/api/admin/papers", json={"papers": papers}).json["error"])
-        luster.update(active=True, prices={**luster["prices"], "a3": ""})
+        luster.update(use="shop", prices={**luster["prices"], "a3": ""})
         self.assertIn("A3", self.app.post("/api/admin/papers", json={"papers": papers}).json["error"])
-        bad = [{"id": "gibts-nicht", "active": True}]
+        bad = [{"id": "gibts-nicht", "use": "shop"}]
         self.assertIn("papers.toml", self.app.post("/api/admin/papers", json={"papers": bad}).json["error"])
+
+    def photo_file(self, size=(1800, 1200)):
+        buf = io.BytesIO()
+        Image.new("RGB", size, (30, 90, 160)).save(buf, "JPEG")
+        buf.seek(0)
+        return buf
+
+    def test_events_online(self):
+        from autoprint import db, manual
+        papers = self.app.get("/api/admin/papers").json["papers"]
+        next(p for p in papers if p["id"] == "hfa-photorag-308").update(use="intern")
+        self.assertEqual(self.app.post("/api/admin/papers", json={"papers": papers}).status_code, 200)
+        v = self.app.post("/api/admin/events", json={"name": "Sommerfest"}).json
+        job = v["job"]["id"]
+        self.assertEqual({p["id"] for p in v["papers"]}, {"canon-pro-luster", "hfa-photorag-308"})  # intern ones too
+        r = self.app.post(f"/api/admin/events/{job}/photos", content_type="multipart/form-data", data={
+            "file": [(self.photo_file(), "a.jpg"), (self.photo_file(), "b.jpg")],
+            "kind": "roll", "w": "100", "h": "150", "paper": "hfa-photorag-308", "copies": "2"})
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual((len(r.json["job"]["photos"]), len(r.json["pool"])), (2, 2))
+        pid = r.json["job"]["photos"][0]["id"]
+        self.assertEqual(self.get_status(f"/admin-event-thumb/{job}/{pid}"), 200)
+        r = self.app.post(f"/api/admin/events/{job}/plan", json={"photo": pid, "kind": "sheet", "w": 100, "h": 150,
+                                                                 "format": "a4", "paper": "canon-pro-luster"})
+        self.assertEqual(len(r.json["job"]["sheets"]), 1)
+        stale = r.json["job"]["layout_rev"] - 1
+        r = self.app.put(f"/api/admin/events/{job}", json={"sheets": r.json["job"]["sheets"], "layout_rev": stale})
+        self.assertEqual(r.status_code, 409)
+        pool = self.app.get("/api/admin/pool").json["pool"]
+        self.assertEqual([(p["paper"], p["prints"]) for p in pool], [("hfa-photorag-308", 4)])
+        r = self.app.post("/api/admin/pool/hfa-photorag-308/release", json={})
+        self.assertEqual(r.status_code, 200, r.json)
+        sheet = self.app.get(f"/api/admin/events/{job}").json["job"]["sheets"][0]["id"]
+        r = self.app.post(f"/api/admin/events/{job}/release", json={"sheets": [sheet]})
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual({x["status"] for x in r.json["releases"]}, {"unterwegs"})
+        conn = db.connect(self.cfg.paths.db)
+        try:
+            waiting = manual.station_view(self.cfg, conn)["waiting"]
+        finally:
+            conn.close()
+        self.assertEqual(sorted(e["kind"] for e in waiting), ["roll", "sheet"])
+        self.assertEqual({x["status"] for x in self.app.get(f"/api/admin/events/{job}").json["releases"]}, {"wartet"})
+        r = self.app.post(f"/api/admin/events/{job}/preview", json={"sheet": sheet})
+        self.assertEqual(self.get_status(r.json["pdf_url"]), 200)
+
+        # stock: in test mode the change happens at once
+        r = self.app.post("/api/admin/stock", json={"kind": "sheets", "paper": "canon-pro-luster", "format": "a4",
+                                                    "count": 25})
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual(r.json["stock"]["papers"][0]["sheets"][0]["count"], 25)
+        self.assertEqual(self.app.post("/api/admin/stock", json={"kind": "roll", "paper": "x", "m": 1}).status_code, 400)
+
+        # guests
+        code = self.app.post(f"/api/admin/events/{job}/submit", json={"open": True}).json["job"]["submit"]["code"]
+        self.assertEqual(self.get_status(f"/e/{code}"), 200)
+        info = self.app.get(f"/api/einreichen/{code}").json
+        self.assertIn("hfa-photorag-308", [p["id"] for p in info["papers"]])
+        sub = self.app.post(f"/api/einreichen/{code}", json={"name": "Lea"}).json["id"]
+        w, h = info["sizes"][0]
+        r = self.app.post(f"/api/einreichen/{code}/{sub}/photos", content_type="multipart/form-data",
+                          data={"file": (self.photo_file(), "lea.jpg"), "w": str(w), "h": str(h), "paper": "canon-pro-luster",
+                                "copies": "2"})
+        self.assertEqual(r.status_code, 200, r.json)
+        r = self.app.post(f"/api/admin/events/{job}/submissions/plan", json={})
+        self.assertEqual(r.json["warnings"], [])
+        self.assertEqual(self.app.get("/api/admin/pool").json["pool"][0]["prints"], 2)
+        self.app.post(f"/api/admin/events/{job}/submit", json={"open": False})
+        self.assertEqual(self.app.get(f"/api/einreichen/{code}").status_code, 400)
+
+    def test_admin_login(self):
+        os.environ["OPENPRINT_ADMIN_PASSWORD"] = "geheim-12345"
+        try:
+            import shop.app
+            app = importlib.reload(shop.app).app.test_client()
+            self.assertEqual(app.get("/api/admin/papers").status_code, 401)
+            self.assertEqual(app.get("/api/queue").status_code, 401)
+            self.assertEqual(app.get("/admin").status_code, 302)
+            self.assertEqual(app.get("/api/config").status_code, 200)
+            r = app.get("/admin/login")
+            self.assertEqual(r.status_code, 200)
+            r.close()
+            self.assertEqual(app.post("/api/admin/login", json={"password": "falsch"}).status_code, 401)
+            self.assertEqual(app.post("/api/admin/login", json={"password": "geheim-12345"}).status_code, 200)
+            self.assertEqual(app.get("/api/admin/papers").status_code, 200)
+            app.post("/api/admin/logout")
+            self.assertEqual(app.get("/api/admin/papers").status_code, 401)
+        finally:
+            os.environ.pop("OPENPRINT_ADMIN_PASSWORD", None)
 
 
 if __name__ == "__main__":

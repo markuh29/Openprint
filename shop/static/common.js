@@ -14,6 +14,7 @@ async function api(path, body, isForm) {
   };
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (res.status === 401 && data.login) location.href = '/admin/login?next=' + encodeURIComponent(location.pathname);
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }

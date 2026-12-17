@@ -9,6 +9,9 @@ roll_width_max_mm = 610          # 24 Zoll
 color_space = "RGB"              # Treiber und Direktdruck erwarten RGB: Papierprofile müssen RGB-Druckerprofile sein
 backends = ["dryrun", "windows", "direct"]
 direct_format = "pdf"            # Direktdruck: das Gerät nimmt PDF auf Port 9100 an (prüfen)
+# Randlos auf der Rolle geht nur, wenn der Druck so breit ist wie die Rolle und die Rolle eine dieser
+# Breiten hat (z. B. A1 auf einer 594-mm-Rolle). Laut Canon-Liste übernommen, prüfen.
+borderless_roll_widths_mm = [254, 300, 329, 356, 406, 432, 515, 594, 610]
 notes = """
 windows: Canon-Treiber, pro Papier eine Druckerwarteschlange (windows_queue in papers.toml) mit
 Medientyp, Qualität, Farbkorrektur AUS und automatischem Schnitt; SumatraPDF schickt das PDF.
@@ -23,3 +26,21 @@ lead_margin_mm = 15              # Anfang des Bogens bis erste Schnittkante
 trail_margin_mm = 15             # letzte Schnittkante bis Schnitt
 min_length_mm = 200
 max_length_mm = 3000             # eigene Grenze für normale Batches (der Drucker kann längere)
+
+[sheets]
+# Einzelblätter (oberer Einzug), nur für «Manuell drucken» am Druck-PC. Ränder: was der Drucker auf
+# einem Einzelblatt nicht bedrucken kann (alle Werte prüfen). Hochformat, die kurze Seite voran.
+top_margin_mm = 3
+bottom_margin_mm = 23
+side_margin_mm = 3
+borderless = true                # Einzelblätter randlos (Treiber: randlos), prüfen
+width_min_mm = 203               # eigene Grössen: Breite (prüfen)
+width_max_mm = 610
+length_max_mm = 1600             # prüfen
+formats = [
+  { id = "a4", name = "A4", width_mm = 210, height_mm = 297 },
+  { id = "a3", name = "A3", width_mm = 297, height_mm = 420 },
+  { id = "a3plus", name = "A3+", width_mm = 329, height_mm = 483 },
+  { id = "a2", name = "A2", width_mm = 420, height_mm = 594 },
+  { id = "a1", name = "A1", width_mm = 594, height_mm = 841 },
+]

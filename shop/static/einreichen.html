@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fotos einreichen</title>
+  <link rel="icon" href="/static/favicon.png">
+  <link rel="stylesheet" href="/static/shop.css">
+  <style>
+    main { max-width: 620px; padding-top: 24px; }
+    .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; margin-bottom: 18px; }
+    .field input, .field select, .field textarea { font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .item { display: grid; grid-template-columns: 72px 1fr; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+    .item:first-child { border-top: 0; }
+    .item img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; background: #eee; }
+    .item .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .item select, .item input { font: inherit; font-size: 14px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; width: 100%; }
+    .item .state { font-size: 13px; grid-column: 1 / -1; }
+    .pick { display: block; border: 2px dashed var(--line); border-radius: 12px; padding: 26px; text-align: center; color: var(--muted); cursor: pointer; }
+  </style>
+</head>
+<body>
+<header class="site"><span class="logo"><img src="/static/logo-mark.png" alt="" width="48" height="40"><span id="title">Fotos einreichen</span></span></header>
+<main>
+  <div class="panel" id="closed" hidden><p id="closedMsg"></p></div>
+  <div id="form" hidden>
+    <div class="panel">
+      <p class="lead" style="margin-top:0">Lade deine Fotos hoch und wähle für jedes Grösse, Papier und Anzahl. Wir drucken sie am Anlass.</p>
+      <label class="field">Dein Name <input id="name" autocomplete="name" required maxlength="60"></label>
+      <label class="field" style="margin-top:10px">Notiz (optional) <textarea id="note" rows="2" maxlength="300"></textarea></label>
+    </div>
+    <div class="panel">
+      <label class="pick" id="pick">Fotos auswählen
+        <input type="file" id="files" accept="image/jpeg,image/png" multiple hidden></label>
+      <p class="muted small" id="limits"></p>
+      <div id="items"></div>
+    </div>
+    <button type="button" class="btn primary big block" id="send" disabled>Einreichen</button>
+    <p class="small" id="msg"></p>
+  </div>
+</main>
+<script src="/static/common.js"></script>
+<script>
+'use strict';
+const code = location.pathname.split('/').pop();
+let info = null, items = [], subId = null;
+
+async function start() {
+  try {
+    info = await api(`/api/einreichen/${encodeURIComponent(code)}`);
+  } catch (e) {
+    $('closed').hidden = false; $('closedMsg').textContent = e.message; return;
+  }
+  $('title').textContent = info.name;
+  document.title = `Fotos einreichen · ${info.name}`;
+  $('form').hidden = false;
+  $('limits').textContent = `Bis ${info.max_files} Fotos, je höchstens ${info.max_mb} MB.`;
+}
+
+function sizeOptions() {
+  return info.sizes.map((s) => `<option value="${s[0]}x${s[1]}">${cm(s[0])} × ${cm(s[1])} cm</option>`).join('');
+}
+function render() {
+  $('items').innerHTML = items.map((it, i) => `<div class="item" data-i="${i}"><img src="${it.url}" alt="">
+    <div class="opts">
+      <select data-k="size">${sizeOptions()}</select>
+      <select data-k="paper">${info.papers.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
+      <select data-k="fit"><option value="fill">füllend (zugeschnitten)</option><option value="fit">ganzes Bild</option></select>
+      <input type="number" data-k="copies" min="1" max="${info.max_copies}" value="${it.copies}" aria-label="Anzahl">
+      <span class="state ${it.error ? 'warn' : 'muted'}">${esc(it.error || it.state || it.dpi || '')}</span>
+    </div></div>`).join('');
+  for (const row of $('items').children) {
+    const it = items[row.dataset.i];
+    for (const el of row.querySelectorAll('[data-k]')) {
+      if (it[el.dataset.k] !== undefined) el.value = it[el.dataset.k];
+      el.onchange = () => { it[el.dataset.k] = el.value; check(it); render(); };
+    }
+  }
+  $('send').disabled = !items.length || items.every((x) => x.done);
+}
+function check(it) {
+  if (!it.px) return;
+  const [a, b] = it.size.split('x').map(Number);
+  const long = Math.max(...it.px), short = Math.min(...it.px);
+  const dpi = it.fit === 'fill' ? Math.min(long / (b / 25.4), short / (a / 25.4)) : Math.max(long / (b / 25.4), short / (a / 25.4));
+  it.dpi = dpi < info.warn_dpi ? `Achtung: nur ${Math.round(dpi)} dpi, wird unscharf` : '';
+}
+$('files').onchange = () => {
+  for (const f of [...$('files').files].slice(0, info.max_files - items.length)) {
+    const it = { file: f, url: URL.createObjectURL(f), size: `${info.sizes[0][0]}x${info.sizes[0][1]}`, paper: info.papers[0]?.id,
+      fit: 'fill', copies: 1 };
+    const img = new Image();
+    img.onload = () => { it.px = [img.naturalWidth, img.naturalHeight]; check(it); render(); };
+    img.src = it.url;
+    items.push(it);
+  }
+  $('files').value = '';
+  render();
+};
+$('send').onclick = async () => {
+  const name = $('name').value.trim();
+  if (!name) { $('name').focus(); return toast('Bitte deinen Namen angeben'); }
+  $('send').disabled = true;
+  try {
+    if (!subId) subId = (await api(`/api/einreichen/${encodeURIComponent(code)}`, { name, note: $('note').value })).id;
+  } catch (e) { $('msg').className = 'small warn'; $('msg').textContent = e.message; $('send').disabled = false; return; }
+  let ok = 0;
+  for (const it of items) {
+    if (it.done) continue;
+    it.state = 'wird hochgeladen …'; it.error = ''; render();
+    const [w, h] = it.size.split('x');
+    const fd = new FormData();
+    fd.append('file', it.file);
+    for (const [k, v] of Object.entries({ w, h, paper: it.paper, fit: it.fit, copies: it.copies })) fd.append(k, v);
+    try {
+      const res = await fetch(`/api/einreichen/${encodeURIComponent(code)}/${subId}/photos`, { method: 'POST', body: fd });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || `Fehler ${res.status}`);
+      it.done = true; it.state = 'eingereicht ✓'; ok += 1;
+    } catch (e) { it.error = e.message; }
+    render();
+  }
+  const failed = items.filter((x) => !x.done).length;
+  $('msg').className = failed ? 'small warn' : 'small q-good';
+  $('msg').textContent = failed ? `${failed} Foto(s) nicht eingereicht, siehe oben. Nochmals versuchen?` : `Danke, ${name}! ${ok} Foto(s) eingereicht. Weitere Fotos kannst du jederzeit dazu auswählen.`;
+  render();
+};
+start();
+</script>
+</body>
+</html>

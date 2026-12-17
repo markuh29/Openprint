@@ -39,8 +39,28 @@ eingestellten Modells.
    max_length_mm = 3000
    ```
 
+   Optional unter `[printer]`: `borderless_roll_widths_mm = [610]`, die Rollenbreiten, auf denen
+   der Drucker randlos druckt (für Anlässe).
+
+   Optional, wenn der Drucker Einzelblätter nimmt (für Anlässe):
+
+   ```toml
+   [sheets]
+   top_margin_mm = 3                   # was der Drucker auf einem Blatt nicht bedrucken kann
+   bottom_margin_mm = 23
+   side_margin_mm = 3
+   borderless = true                   # druckt Einzelblätter auch randlos
+   width_min_mm = 203                  # Grenzen für eigene Blattgrössen
+   width_max_mm = 610
+   length_max_mm = 1600
+   formats = [
+     { id = "a4", name = "A4", width_mm = 210, height_mm = 297 },
+   ]
+   ```
+
 3. `papers.toml` mit mindestens einem Papier (`name`, `roll_width_mm`, optional `icc`,
-   `intent`, `bpc`, `windows_queue`, `description`). Die Rollenbreite muss in den Bereich aus
+   `intent`, `bpc`, `windows_queue`, `windows_queue_sheet`, `windows_queue_borderless`,
+   `windows_queue_sheet_borderless`, `description`, `intern` = nur für Anlässe, nicht im Shop). Die Rollenbreite muss in den Bereich aus
    `printer.toml` passen.
 4. In `config.toml` `printer_model` setzen und mit `backend = "dryrun"` testen: Batches bauen,
    PDF ansehen, dann am Gerät prüfen.
