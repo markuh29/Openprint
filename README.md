@@ -114,6 +114,11 @@ unter «Personen» an oder mit:
 ~/.venvs/autoprint/bin/python -m shop admin du@example.ch     # auch, wenn sich niemand mehr anmelden kann
 ```
 
+**Dev-Modus:** `python -m shop dev` (so startet auch `tools/shop.sh`) öffnet den Admin auf dem eigenen Computer ohne
+Anmeldung, auch wenn es Admin-Konten gibt; oben rechts steht dann «Dev-Modus». Er gilt nur für den Browser auf
+demselben Computer, nicht über Tunnel oder Proxy. Auf einem Server immer `python -m shop` ohne `dev` starten.
+Die Anmeldung selbst ausprobieren: `tools/shop.sh --login`.
+
 | Stufe | Wer | Kann |
 |---|---|---|
 | Kunde/Kundin | wer sich im Shop registriert | eigene Bestellungen sehen, Adresse speichern |
@@ -596,6 +601,7 @@ die ältesten zuerst; ihr Preis ist der Durchschnitt dessen, was noch da ist.
 | `python -m autoprint ui [--port 8700] [--host …] [--no-browser]` | Oberfläche für den Druck-PC im Browser (siehe «Oberfläche am Druck-PC») |
 | `python -m autoprint ui-password [--remove]` | Passwort der Oberfläche setzen (nötig für Zugriff von anderen Geräten) |
 | `python -m autoprint import <dateien/ordner> --paper <id> --size 20x30` | Fotos in die Warteschlange einlesen (`--border`, `--whole`, `--copies`, `--due`, `--label`) |
+| `python -m shop dev` | Shop starten, Admin auf diesem Computer ohne Anmeldung (nur Entwicklung) |
 | `python -m shop admin <e-mail>` | Admin-Konto für den Shop anlegen oder sein Passwort neu setzen |
 | `python -m autoprint stock` | Lager anzeigen |
 | `python -m autoprint stock --roll <papier> <meter> [--new --price <CHF>] [--checked]` | Restlänge einer Rolle eintragen (neue Rolle mit Einkaufspreis; gemessener Rest erlaubt einen Druck in die Reserve) |

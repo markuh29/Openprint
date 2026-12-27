@@ -106,9 +106,22 @@ def _admin_open() -> bool:
         return not accounts.admin_exists(conn)
 
 
+def _dev() -> bool:
+    """`python -m shop dev`: the admin without a login, for work on one's own computer. Only for a
+    browser on this computer: a tunnel or proxy also connects from 127.0.0.1, but shows in the host
+    name or the forwarding headers; a foreign website shows in Origin."""
+    if not app.config.get("DEV_MODE") or request.remote_addr not in ("127.0.0.1", "::1"):
+        return False
+    if any(h in request.headers for h in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "Cf-Connecting-Ip")):
+        return False
+    if request.host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+        return False
+    return request.headers.get("Origin") in (None, request.host_url.rstrip("/"))
+
+
 def is_admin() -> bool:
     user = current_user()
-    return bool((session.get("admin") and _admin_password()) or (user and user["role"] == "admin") or _admin_open())
+    return bool(_dev() or (session.get("admin") and _admin_password()) or (user and user["role"] == "admin") or _admin_open())
 
 
 def _admin_name() -> str:
@@ -524,7 +537,8 @@ def admin_people():
 @app.get("/api/admin/me")
 def api_admin_me():
     user = current_user()
-    return jsonify({"name": _admin_name(), "id": user["id"] if user else None, "open": _admin_open()})
+    return jsonify({"name": _admin_name(), "id": user["id"] if user else None, "open": _admin_open(),
+                    "dev": _dev()})
 
 
 def _people(conn, **extra):
@@ -560,7 +574,7 @@ def api_user_new():
 def api_user_update(user_id):
     with shop_db() as conn:
         accounts.admin_update(conn, user_id, request.get_json(silent=True) or {}, _admin_name(),
-                              me=_my_id(), open_admin=_admin_open())
+                              me=_my_id(), open_admin=_admin_open() and not _dev())
         return _people(conn)
 
 
@@ -1258,8 +1272,10 @@ def batch_file(name):
     return send_from_directory(cfg().paths.batches, name)
 
 
-def main() -> None:
+def main(dev: bool = False) -> None:
+    """dev: the admin needs no login on this computer (_dev). Never on a server."""
+    app.config["DEV_MODE"] = dev
     port = int(os.environ.get("PORT", "8600"))
-    print(f"Shop:  http://127.0.0.1:{port}\nAdmin: http://127.0.0.1:{port}/admin")
+    print(f"Shop:  http://127.0.0.1:{port}\nAdmin: http://127.0.0.1:{port}/admin" + ("  (Dev-Modus: ohne Anmeldung)" if dev else ""))
     mailer.start(cfg)
     app.run(host="127.0.0.1", port=port, debug=False)

@@ -125,6 +125,20 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(mia.get("/api/admin/users").status_code, 200)
         self.assertEqual(ben.post(url, json={"role": "customer"}).status_code, 200)  # another admin may
 
+    def test_dev_mode(self):
+        self.first_admin()
+        self.assertEqual(self.app.get("/api/admin/users").status_code, 401)
+        with mock.patch.dict(self.flask.config, DEV_MODE=True):
+            get = lambda **kw: self.app.get("/api/admin/users", **kw).status_code  # noqa: E731
+            self.assertEqual(get(), 200)
+            self.assertTrue(self.app.get("/api/admin/me").json["dev"])
+            self.assertEqual(get(headers={"Origin": "http://localhost"}), 200)
+            self.assertEqual(get(headers={"Origin": "https://example.com"}), 401)          # another website
+            self.assertEqual(get(headers={"X-Forwarded-For": "203.0.113.5"}), 401)         # through a proxy
+            self.assertEqual(get(base_url="https://shop.example.ch"), 401)                 # through a tunnel
+            self.assertEqual(get(environ_base={"REMOTE_ADDR": "192.168.1.20"}), 401)       # another computer
+        self.assertEqual(self.app.get("/api/admin/users").status_code, 401)
+
     def test_locked_account(self):
         client, user = self.register()
         self.assertEqual(self.make(user, active=False).status_code, 200)

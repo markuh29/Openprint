@@ -1,4 +1,5 @@
 """python -m shop                 start the shop and the admin
+python -m shop dev             the same for development: no admin login on this computer
 python -m shop admin <e-mail>   create an admin account, or give an existing one a new password"""
 import getpass
 import sys
@@ -31,6 +32,8 @@ def make_admin(email: str) -> int:
 if __name__ == "__main__":
     if len(sys.argv) == 1:
         main()
+    elif sys.argv[1:] == ["dev"]:
+        main(dev=True)
     elif len(sys.argv) == 3 and sys.argv[1] == "admin":
         sys.exit(make_admin(sys.argv[2]))
     else:

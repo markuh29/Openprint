@@ -17,6 +17,7 @@ $PY -m unittest tests.test_autoprint -k reprint       # tests matching a name
 $PY -m unittest tests.test_shop.ShopApiTests.test_full_purchase
 $PY -m shop                                           # shop + admin on http://127.0.0.1:8600 (/admin)
 $PY -m autoprint status | run [--force] | preview | papers | printers | cleanup --dry-run
+$PY -m shop dev                                       # the same without admin login (loopback only, app._dev); tools/shop.sh uses it
 $PY -m shop admin <e-mail>                            # create or rescue an admin account
 $PY -m autoprint ui                                   # printer PC interface on http://127.0.0.1:8700
 $PY tools/testbestellungen.py                         # 8 paid test orders in the local shop

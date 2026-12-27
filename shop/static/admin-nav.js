@@ -27,6 +27,10 @@ window.addEventListener('hashchange', () => { showTab(); window.scrollTo(0, 0); 
 showTab();
 
 api('/api/admin/me').then((me) => {
+  if (me.dev) {
+    $('adminWho').innerHTML = '<span class="warn" title="Gestartet mit «python -m shop dev»: auf diesem Computer ohne Anmeldung">Dev-Modus</span>';
+    return;
+  }
   if (me.open) {
     $('adminWho').innerHTML = '<a class="warn" href="/admin/personen">Ohne Login offen</a>';
     return;
