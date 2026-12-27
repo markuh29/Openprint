@@ -132,6 +132,9 @@ unter «Personen» an oder mit:
   der Stufe «Kunde/Kundin» (ausser im Testbetrieb ohne E-Mail). Vorher übernimmt man eine Bestellung mit
   ihrem Link: «In mein Konto übernehmen». Unbestätigte Adressen sind unter «Personen» markiert.
 - Der letzte Admin lässt sich nicht entfernen, sonst wäre der Admin wieder offen.
+- Niemand sperrt sich selbst aus: Das eigene Admin-Konto kann nur ein anderer Admin herabstufen, sperren oder löschen.
+  Solange der Admin noch offen ist, wird ein Konto mit Passwort nur dann zum ersten Admin, wenn du damit angemeldet bist.
+  Passwort vergessen: `python -m shop admin <e-mail>` (steht auch auf der Anmeldeseite).
 - Bestellen geht weiterhin ohne Konto.
 
 `OPENPRINT_ADMIN_PASSWORD` (Umgebungsvariable) ist ein gemeinsames Admin-Passwort und geht auch neben den

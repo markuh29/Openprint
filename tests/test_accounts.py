@@ -107,6 +107,24 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(second.delete(f"/api/admin/users/{me['id']}").status_code, 200)
         self.assertEqual(chef.get("/api/admin/users").status_code, 401)
 
+    def test_nobody_locks_themselves_out(self):
+        # still open: an account of someone else with a password would close the admin at once
+        mia, user = self.register()
+        self.assertIn("ausgesperrt", self.make(user, role="admin").json["error"])
+        self.assertTrue(self.app.get("/api/admin/me").json["open"])
+        r = mia.post(f"/api/admin/users/{user['id']}", json={"role": "admin"})      # her own: she stays in
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual(mia.get("/api/admin/users").status_code, 200)
+
+        ben, other = self.register("Ben")
+        url = f"/api/admin/users/{user['id']}"
+        self.assertEqual(mia.post(f"/api/admin/users/{other['id']}", json={"role": "admin"}).status_code, 200)
+        for r in (mia.post(url, json={"role": "customer"}), mia.post(url, json={"active": False}), mia.delete(url)):
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("eigenes Konto", r.json["error"])
+        self.assertEqual(mia.get("/api/admin/users").status_code, 200)
+        self.assertEqual(ben.post(url, json={"role": "customer"}).status_code, 200)  # another admin may
+
     def test_locked_account(self):
         client, user = self.register()
         self.assertEqual(self.make(user, active=False).status_code, 200)

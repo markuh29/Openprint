@@ -111,16 +111,17 @@ function show(d) {
   rows();
 }
 
+const mine = (u) => u.id === myId && u.role === 'admin';   // the server refuses it as well (accounts._not_myself)
 function rows() {
   const q = $('search').value.trim().toLowerCase(), f = $('roleFilter').value;
   const list = data.users.filter((u) => (!f || u.role === f) && (!q || `${u.name} ${u.email}`.toLowerCase().includes(q)));
   $('users').innerHTML = list.map((u) => `<tr data-id="${u.id}" class="${u.active ? '' : 'off'}">
       <td><strong>${esc(u.name)}</strong>${u.id === myId ? ' <span class="muted">(du)</span>' : ''}<br><span class="muted">${esc(u.email)}</span>${u.confirmed ? '' : ' <span class="warn small">E-Mail nicht bestätigt</span>'}</td>
-      <td><select data-act="role" aria-label="Stufe von ${esc(u.name)}">${Object.entries(data.roles).map(([id, n]) => `<option value="${id}" ${id === u.role ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></td>
+      <td><select data-act="role" ${mine(u) ? 'disabled title="Deine eigene Stufe ändert nur ein anderer Admin"' : ''} aria-label="Stufe von ${esc(u.name)}">${Object.entries(data.roles).map(([id, n]) => `<option value="${id}" ${id === u.role ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></td>
       <td>${u.orders}${u.orders ? ` · ${money(u.spent_cents)}` : ''}</td>
       <td>${u.saved_cents ? money(u.saved_cents) : '–'}</td>
       <td>${u.has_password ? (u.last_login_at ? date(u.last_login_at) : 'noch nie') : '<span class="warn small">Passwort noch nicht gesetzt</span>'}</td>
-      <td><button type="button" class="link" data-act="link">Passwort-Link</button><button type="button" class="link" data-act="active">${u.active ? 'sperren' : 'entsperren'}</button><button type="button" class="link" data-act="delete">löschen</button></td>
+      <td><button type="button" class="link" data-act="link">Passwort-Link</button>${mine(u) ? '' : `<button type="button" class="link" data-act="active">${u.active ? 'sperren' : 'entsperren'}</button><button type="button" class="link" data-act="delete">löschen</button>`}</td>
     </tr>`).join('') || '<tr><td colspan="6" class="muted">Niemand gefunden</td></tr>';
 }
 

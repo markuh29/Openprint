@@ -116,6 +116,11 @@ def _admin_name() -> str:
     return user["name"] if user else "Admin"
 
 
+def _my_id() -> int | None:
+    user = current_user()
+    return user["id"] if user else None
+
+
 @app.before_request
 def admin_gate():
     if request.path == "/" or request.path.startswith(PUBLIC_PREFIXES) or is_admin():
@@ -554,14 +559,15 @@ def api_user_new():
 @app.post("/api/admin/users/<int:user_id>")
 def api_user_update(user_id):
     with shop_db() as conn:
-        accounts.admin_update(conn, user_id, request.get_json(silent=True) or {}, _admin_name())
+        accounts.admin_update(conn, user_id, request.get_json(silent=True) or {}, _admin_name(),
+                              me=_my_id(), open_admin=_admin_open())
         return _people(conn)
 
 
 @app.delete("/api/admin/users/<int:user_id>")
 def api_user_delete(user_id):
     with shop_db() as conn:
-        accounts.admin_delete(conn, user_id, _admin_name())
+        accounts.admin_delete(conn, user_id, _admin_name(), me=_my_id())
         return _people(conn)
 
 

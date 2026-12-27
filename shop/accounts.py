@@ -200,7 +200,16 @@ def _keep_an_admin(conn: sqlite3.Connection, user: sqlite3.Row) -> None:
         raise ShopError("Das ist der letzte Admin. Zuerst jemand anderen zum Admin machen.")
 
 
-def admin_update(conn: sqlite3.Connection, user_id: int, data: dict, by: str) -> None:
+def _not_myself(user_id: int, me: int | None) -> None:
+    """Nobody shuts themselves out by a wrong click; another admin can still do it."""
+    if me is not None and user_id == me:
+        raise ShopError("Das ist dein eigenes Konto: Du würdest dich aussperren. Das kann nur ein anderer Admin tun.")
+
+
+def admin_update(conn: sqlite3.Connection, user_id: int, data: dict, by: str, me: int | None = None,
+                 open_admin: bool = False) -> None:
+    """me: the account of whoever does it. open_admin: the admin pages are still open without a login;
+    then the first account that can log in as admin closes them, so it has to be one's own."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         user = get(conn, user_id)
@@ -208,6 +217,11 @@ def admin_update(conn: sqlite3.Connection, user_id: int, data: dict, by: str) ->
         active = bool(data.get("active", user["active"]))
         if role != "admin" or not active:
             _keep_an_admin(conn, user)
+            if user["role"] == "admin":
+                _not_myself(user_id, me)
+        elif open_admin and user["password"] and user_id != me:
+            raise ShopError("Damit bräuchte der Admin ab sofort eine Anmeldung, und du wärst ausgesperrt. Melde dich"
+                            " zuerst im Shop mit diesem Konto an, dann geht es.")
         # the role is looked up on every request, so a change counts at once; locking ends all logins
         changed = role != user["role"] or active != bool(user["active"])
         conn.execute("UPDATE users SET role=?, active=?, session=session+? WHERE id=?",
@@ -220,11 +234,14 @@ def admin_update(conn: sqlite3.Connection, user_id: int, data: dict, by: str) ->
         log.info("Konto %s: Stufe %s, %s (durch %s)", user_id, role, "aktiv" if active else "gesperrt", by)
 
 
-def admin_delete(conn: sqlite3.Connection, user_id: int, by: str) -> None:
+def admin_delete(conn: sqlite3.Connection, user_id: int, by: str, me: int | None = None) -> None:
     """Remove the account. Its orders stay (accounting) but no longer belong to anyone."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        _keep_an_admin(conn, get(conn, user_id))
+        user = get(conn, user_id)
+        _keep_an_admin(conn, user)
+        if user["role"] == "admin":
+            _not_myself(user_id, me)
         conn.execute("UPDATE orders SET user_id=NULL WHERE user_id=?", (user_id,))
         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
         conn.execute("COMMIT")
