@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Einlesen · Druck-PC</title>
+<link rel="icon" href="/logo.png">
+<style>
+:root {
+  --ink: #1c1c1a; --muted: #6d6b66; --line: #e4e1da; --bg: #faf8f4; --card: #fff;
+  --accent: #2f4a3f; --accent-soft: #e8eee9; --warn: #9a4a00; --warn-soft: #fbf1e6;
+  --bad: #b3261e; --bad-soft: #fbeaea; --good: #1e6b3a; --good-soft: #e6f2ea; --radius: 12px;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); line-height: 1.5; }
+header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 16px; padding: 12px 28px;
+  background: rgba(250, 248, 244, .94); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+header .sub { color: var(--muted); font-size: 14px; flex: 1; }
+header nav { display: flex; gap: 18px; }
+header nav a { color: var(--ink); text-decoration: none; font-size: 15px; padding: 4px 0; border-bottom: 2px solid transparent; }
+header nav a.active, header nav a:hover { border-color: var(--accent); }
+main { max-width: 1280px; margin: 0 auto; padding: 20px 28px 60px; }
+h2 { font-size: 17px; margin: 0 0 12px; }
+.muted { color: var(--muted); } .small { font-size: 13px; } .small.bad { color: var(--bad); }
+[hidden] { display: none !important; }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
+.col { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+.panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
+.btn { border: 1px solid var(--accent); border-radius: 999px; padding: 8px 16px; font: inherit; font-size: 14px;
+  font-weight: 600; cursor: pointer; background: transparent; color: var(--accent); text-decoration: none; display: inline-block; }
+.btn.primary { background: var(--accent); color: #fff; }
+.btn.danger { border-color: var(--bad); color: var(--bad); }
+.btn.small { padding: 4px 10px; font-size: 12px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+select { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.alerts { display: grid; gap: 8px; margin-bottom: 20px; }
+.alert { padding: 10px 14px; border-radius: 10px; font-size: 14px; }
+.alert.bad { background: var(--bad-soft); color: var(--bad); }
+.alert.warn { background: var(--warn-soft); color: var(--warn); }
+.alert.info { background: var(--accent-soft); color: var(--accent); }
+.alert.good { background: var(--good-soft); color: var(--good); }
+.data { width: 100%; border-collapse: collapse; font-size: 13px; }
+.data th, .data td { text-align: left; padding: 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.data th { color: var(--muted); font-weight: 500; }
+.data td.num, .data th.num { text-align: right; }
+.tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }
+#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff;
+  padding: 10px 18px; border-radius: 10px; font-size: 14px; max-width: 90vw; }
+#toast.bad { background: var(--bad); }
+.logo { font-family: var(--serif); font-size: 22px; display: inline-flex; align-items: center; gap: 10px; }
+.logo img { width: 48px; height: 40px; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; }
+@media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+.side { position: sticky; top: 84px; }
+.drop { border: 2px dashed #cfcac0; border-radius: var(--radius); padding: 22px; text-align: center; background: var(--card); margin-bottom: 14px; }
+.drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.drop p { margin: 4px 0; overflow-wrap: anywhere; }
+.bar { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; font-size: 14px; }
+.link { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
+.link.bad { color: var(--bad); }
+.photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.photo { position: relative; background: var(--card); border: 2px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer; display: block; font-size: 12px; }
+.photo.on { border-color: var(--accent); }
+.photo:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.photo input { position: absolute; z-index: 1; left: 8px; top: 8px; width: 18px; height: 18px; accent-color: var(--accent); }
+.photo .pic { height: 130px; background: #e6e2d9; display: grid; place-items: center; }
+.photo .pic img { max-width: 100%; max-height: 130px; display: block; }
+.photo .pic > span { position: relative; overflow: hidden; display: block; line-height: 0; }
+.photo .frame { position: absolute; box-shadow: 0 0 0 999px rgba(28, 28, 26, .55); outline: 1px solid #fff; }
+.photo .cap .link { justify-self: start; font-size: 12px; }
+.photo .cap { padding: 7px 9px; display: grid; gap: 1px; }
+.photo strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.err { color: var(--bad); } .soft { color: var(--warn); }
+.field { display: grid; gap: 4px; font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+.field select, .field input { width: 100%; font: inherit; font-size: 15px; color: var(--ink); padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.btn.block { width: 100%; padding: 11px; font-size: 15px; }
+.none { text-align: center; color: var(--muted); padding: 40px 0; grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo"><img src="/logo.png" alt="" onerror="this.remove()">Druck-PC</span>
+  <nav><a href="/">Übersicht</a><a href="/einlesen" class="active">Einlesen</a><a href="/station">Druckstation</a></nav>
+  <span class="sub"></span>
+  <button class="btn" id="reload" type="button">Aktualisieren</button>
+  <button class="btn" id="logout" type="button" hidden>Abmelden</button>
+</header>
+<main>
+  <div class="alerts" id="alerts" aria-live="polite"></div>
+  <div class="layout">
+    <section>
+      <div class="drop" id="drop">
+        <input id="file" type="file" multiple hidden>
+        <p><strong>Fotos hierher ziehen</strong> oder <button type="button" class="link" id="pick">Dateien wählen</button></p>
+        <p class="muted small" id="formats"></p>
+        <p class="muted small">Von USB-Stick oder Speicherkarte geht es auch direkt: Fotos in den Ordner <strong id="folder"></strong> kopieren.</p>
+        <p class="small" id="progress" hidden></p>
+      </div>
+      <div class="bar">
+        <strong id="count"></strong>
+        <button type="button" class="link" id="all">alle wählen</button>
+        <button type="button" class="link" id="none">keine</button>
+        <span style="flex:1"></span>
+        <button type="button" class="link bad" id="del">gewählte löschen</button>
+      </div>
+      <div class="photos" id="photos"></div>
+    </section>
+
+    <form class="panel side" id="form">
+      <h2>So drucken</h2>
+      <label class="field">Papier <select id="paper"></select></label>
+      <label class="field">Grösse <select id="size"></select></label>
+      <div class="pair" id="custom" hidden>
+        <label class="field">Breite (cm) <input id="w" type="number" min="3" step="0.1"></label>
+        <label class="field">Höhe (cm) <input id="h" type="number" min="3" step="0.1"></label>
+      </div>
+      <p class="small" id="sizeNote" style="margin:0"></p>
+      <label class="field">Bild <select id="fit"><option value="fill">Zuschneiden</option><option value="fit">Ganzes Bild, Rest weiss</option></select></label>
+      <div class="pair">
+        <label class="field">Weisser Rand <select id="border"></select></label>
+        <label class="field">Anzahl je Foto <input id="copies" type="number" min="1" max="100" value="1"></label>
+      </div>
+      <label class="field">Beschriftung (Name oder Zweck) <input id="label" maxlength="80" placeholder="steht neben den Schnittmarken"></label>
+      <label class="field">Fertig bis (leer = nächster Drucklauf) <input id="due" type="date"></label>
+      <button class="btn primary block" id="go">In die Warteschlange</button>
+      <p class="small muted">Hoch- oder Querformat richtet sich nach dem Foto. Zugeschnitten wird mittig; mit «Ausschnitt» beim Foto wählst du ihn selbst. Danach liegen die Drucke im Eingang; der nächste Lauf übernimmt sie.</p>
+    </form>
+  </div>
+</main>
+<div id="toast" hidden></div>
+<script src="/crop.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let data = null, toastTimer = null, uploading = false;
+const chosen = new Set(), errors = new Map();
+
+function toast(msg, bad = false) {
+  const t = $("toast");
+  t.textContent = msg; t.className = bad ? "bad" : ""; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), bad ? 8000 : 3500);
+}
+async function api(path, body, opts) {
+  const res = await fetch(path, opts || (body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+  const d = await res.json().catch(() => ({}));
+  if (res.status === 401 && d.login) { location.href = "/login?next=/einlesen"; throw new Error("Bitte anmelden"); }
+  if (!res.ok) throw new Error(d.error || `Fehler ${res.status}`);
+  return d;
+}
+const num = (x) => x.toLocaleString("de-CH");
+
+function size() {          // [width, height] in mm
+  if ($("size").value !== "custom") return data.sizes[Number($("size").value)];
+  return [Number($("w").value) * 10, Number($("h").value) * 10];
+}
+// Crops chosen by hand, per photo: {cx, cy, zoom, wide}. They hold for any size (crop.js).
+const looks = new Map();
+const keyOf = (f) => `${f.name}|${f.stamp}`;
+// The print of a photo: size turned to the photo (or as chosen in the editor) and the crop.
+function printOf(f) {
+  let [w, h] = size();
+  const b = Number($("border").value), look = $("fit").value === "fill" ? looks.get(keyOf(f)) : null;
+  if (!(w > 2 * b && h > 2 * b)) return null;
+  if (w !== h && (look ? look.wide !== (w > h) : f.px_w !== f.px_h && (f.px_w > f.px_h) !== (w > h))) [w, h] = [h, w];
+  return { w, h, b, look, crop: Crop.cropFor(look, f.px_w, f.px_h, w - 2 * b, h - 2 * b) };
+}
+// Resolution at the chosen size, counted like the intake does.
+function dpi(f) {
+  const p = printOf(f);
+  if (!p) return null;
+  const part = p.look ? p.crop : { w: 1, h: 1 };
+  const x = f.px_w * part.w / ((p.w - 2 * p.b) / 25.4), y = f.px_h * part.h / ((p.h - 2 * p.b) / 25.4);
+  return $("fit").value === "fill" ? Math.min(x, y) : Math.max(x, y);
+}
+// Judged by viewing distance: autoprint/quality.py. Returns [css class, text].
+function quality(d) {
+  if (d === null) return ["muted", ""];
+  const q = data.quality, [w, h] = size(), diagonal = Math.hypot(w, h) / 10, sharp = q.sharp / d;
+  const min = Math.round(Math.min(q.max_min_dpi, Math.max(q.min_far_dpi, q.sharp / (1.5 * diagonal))));
+  const far = sharp < 97.5 ? `${Math.round(sharp / 5) * 5} cm` : `${Math.round(sharp / 10) / 10} m`;
+  if (d < min) return ["err", `${Math.floor(d)} dpi, zu wenig (min. ${min})`];
+  return d < q.good_dpi ? ["soft", `${Math.floor(d)} dpi, nicht optimal: scharf ab ca. ${far}`] : ["muted", `${Math.floor(d)} dpi`];
+}
+
+function render() {
+  const good = data.files.filter((f) => !f.error);
+  for (const name of [...chosen]) if (!good.some((f) => f.name === name)) chosen.delete(name);
+  $("photos").innerHTML = data.files.map((f) => {
+    const [cls, text] = quality(f.error ? null : dpi(f)), low = cls === "err";
+    const p = f.error || $("fit").value !== "fill" ? null : printOf(f), pc = (v) => `${(v * 100).toFixed(2)}%`;
+    const frame = p ? `<span class="frame" style="left:${pc(p.crop.x)};top:${pc(p.crop.y)};width:${pc(p.crop.w)};height:${pc(p.crop.h)}"></span>` : "";
+    return `<label class="photo ${chosen.has(f.name) ? "on" : ""}" title="${esc(f.name)}">
+      ${f.error ? "" : `<input type="checkbox" value="${esc(f.name)}" ${chosen.has(f.name) ? "checked" : ""}>`}
+      <span class="pic">${f.error ? "" : `<span><img loading="lazy" alt="" src="/einlesen-thumb/${encodeURIComponent(f.name)}?${f.stamp}">${frame}</span>`}</span>
+      <span class="cap"><strong>${esc(f.name)}</strong>
+        ${f.error ? `<span class="err">${esc(f.error)}</span>` : `<span class="muted">${num(f.px_w)} × ${num(f.px_h)} · ${esc(f.color)}</span>
+        <span class="${cls}">${text}</span>${p ? `<button type="button" class="link" data-crop="${esc(f.name)}">Ausschnitt${p.look ? " (angepasst)" : ""}</button>` : ""}`}
+        ${errors.has(f.name) && !low ? `<span class="err">${esc(errors.get(f.name))}</span>` : ""}</span></label>`;
+  }).join("") || '<p class="none">Noch keine Fotos im Einlese-Ordner.</p>';
+  summary();
+}
+// The sizes of the chosen paper: up to its largest print («Obergrenze», set in the admin).
+const largest = () => data.papers.find((p) => p.id === $("paper").value)?.largest || [Infinity, Infinity];
+const fits = ([a, b]) => Math.min(a, b) <= largest()[0] + 1 && Math.max(a, b) <= largest()[1] + 1;
+function fillSizes() {
+  const old = $("size").value;
+  $("size").innerHTML = data.sizes.map((s, i) => (fits(s) ? `<option value="${i}">${s[0] / 10} × ${s[1] / 10} cm</option>` : "")).join("") + '<option value="custom">Eigene Grösse …</option>';
+  if ([...$("size").options].some((o) => o.value === old)) $("size").value = old;
+  $("custom").hidden = $("size").value !== "custom";
+}
+function summary() {
+  const [a, b] = largest(), over = !fits(size());
+  $("sizeNote").textContent = `${over ? "Zu gross: dieses Papier" : "Dieses Papier"} gibt es bis ${num(a / 10)} × ${num(b / 10)} cm`;
+  $("sizeNote").className = over ? "small bad" : "small muted";
+  $("count").textContent = `${chosen.size} von ${data.files.length} gewählt`;
+  $("del").disabled = !chosen.size;
+  $("go").disabled = !chosen.size || over;
+  const n = chosen.size * Math.max(1, Number($("copies").value) || 1);
+  $("go").textContent = chosen.size ? `${n} Druck${n === 1 ? "" : "e"} in die Warteschlange` : "Fotos wählen";
+}
+
+async function load() {
+  try { data = { ...data, ...(await api("/api/einlesen")) }; }
+  catch (e) { return toast(e.message, true); }
+  if (!$("paper").options.length) {
+    $("paper").innerHTML = data.papers.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.roll ? "" : " (Einzelblatt)"}</option>`).join("");
+    fillSizes();
+    $("border").innerHTML = data.borders_mm.map((b) => `<option value="${b}">${b ? `${b / 10} cm` : "ohne"}</option>`).join("");
+    $("formats").textContent = data.formats + ", bis 500 MB";
+    $("file").accept = data.extensions.join(",");
+    $("folder").textContent = data.folder;
+  }
+  $("logout").hidden = !data.auth.password;
+  $("alerts").innerHTML = data.job.running
+    ? `<div class="alert info">«${esc(data.job.label)}» läuft …</div>`
+    : data.waiting ? `<div class="alert info">${data.waiting} eingelesene Position(en) im Eingang: der nächste Lauf übernimmt sie (spätestens in 15 Minuten).
+        <button type="button" class="link" id="run">Jetzt übernehmen</button></div>` : "";
+  if ($("run")) $("run").onclick = async () => {
+    try { await api("/api/job", { kind: "run" }); toast("Lauf gestartet"); setTimeout(load, 1500); } catch (e) { toast(e.message, true); }
+  };
+  render();
+}
+
+async function upload(list) {
+  if (uploading) return toast("Der letzte Upload läuft noch", true);
+  uploading = true;
+  const files = [...list], bad = [];
+  $("progress").hidden = false;
+  for (const [i, f] of files.entries()) {
+    $("progress").textContent = `${i + 1} von ${files.length}: ${f.name}`;
+    try {
+      if (!data.extensions.some((e) => f.name.toLowerCase().endsWith(e))) throw new Error(`${f.name}: nur ${data.formats}`);
+      chosen.add((await api(`/api/einlesen?name=${encodeURIComponent(f.name)}`, null, { method: "PUT", body: f })).name);
+    } catch (e) { bad.push(e.message); }
+  }
+  uploading = false;
+  $("progress").hidden = true;
+  if (bad.length) toast(bad.slice(0, 4).join(" · ") + (bad.length > 4 ? ` · und ${bad.length - 4} weitere` : ""), true);
+  load();
+}
+
+$("photos").onclick = async (e) => {
+  if (!e.target.dataset.crop) return;
+  e.preventDefault();
+  const f = data.files.find((x) => x.name === e.target.dataset.crop), p = printOf(f);
+  const r = await Crop.open({ src: `/einlesen-thumb/${encodeURIComponent(f.name)}?gross=1&${f.stamp}`, title: f.name, photo: f,
+    w: p.w, h: p.h, border_mm: p.b, look: p.look, judge: quality });
+  if (!r) return;
+  looks.set(keyOf(f), { ...r.look, wide: r.w > r.h });
+  chosen.add(f.name);
+  render();
+};
+$("photos").onchange = (e) => {
+  if (e.target.checked) chosen.add(e.target.value); else chosen.delete(e.target.value);
+  e.target.closest(".photo").classList.toggle("on", e.target.checked);
+  summary();
+};
+$("form").onchange = $("form").oninput = (e) => { if (data && e?.target.id === "paper") fillSizes(); $("custom").hidden = $("size").value !== "custom"; if (data) render(); };
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  const [w, h] = size(), own = {};
+  for (const f of data.files) {
+    const p = chosen.has(f.name) && !f.error ? printOf(f) : null;
+    if (p?.look) own[f.name] = { crop: p.crop, width_mm: p.w, height_mm: p.h };
+  }
+  $("go").disabled = true;
+  try {
+    const r = await api("/api/einlesen", { names: [...chosen], paper: $("paper").value, width_mm: w, height_mm: h, fit: $("fit").value,
+      looks: own, border_mm: Number($("border").value), copies: Number($("copies").value), label: $("label").value, due: $("due").value || null });
+    errors.clear(); chosen.clear();
+    for (const p of r.problems) { errors.set(p.name, p.error); chosen.add(p.name); }
+    toast(r.problems.length ? `${r.items.length} übernommen, ${r.problems.length} nicht (Grund beim Foto)` : `${r.items.length} Foto(s) übernommen als ${r.order_id}`, r.problems.length > 0);
+  } catch (err) { toast(err.message, true); }
+  load();
+};
+$("all").onclick = () => { data.files.forEach((f) => f.error || chosen.add(f.name)); render(); };
+$("none").onclick = () => { chosen.clear(); render(); };
+$("del").onclick = async () => {
+  if (!chosen.size || !confirm(`${chosen.size} Foto(s) aus dem Einlese-Ordner löschen?`)) return;
+  try { toast((await api("/api/einlesen/entfernen", { names: [...chosen] })).message); } catch (e) { toast(e.message, true); }
+  load();
+};
+$("pick").onclick = () => $("file").click();
+$("file").onchange = () => { upload($("file").files); $("file").value = ""; };
+$("drop").ondragover = (e) => { e.preventDefault(); $("drop").classList.add("over"); };
+$("drop").ondragleave = () => $("drop").classList.remove("over");
+$("drop").ondrop = (e) => { e.preventDefault(); $("drop").classList.remove("over"); upload(e.dataTransfer.files); };
+$("reload").onclick = load;
+$("logout").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.href = "/login"; };
+load();
+setInterval(() => { if (!uploading && !document.hidden) load(); }, 15000);
+</script>
+</body>
+</html>

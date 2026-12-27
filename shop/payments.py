@@ -9,6 +9,9 @@ stripe  NOT BUILT YET. Plan, so the rest of the shop already fits:
           2. Webhook POST /api/stripe/webhook: verify the signature with the webhook secret,
              on "checkout.session.completed" (payment_status "paid") call
              store.pay(cfg, conn, order_no, success=True). Never trust the browser's return.
+             store.pay ignores orders that are no longer pending: an unpaid order that held free
+             prints is cancelled when the same account orders again (store.create_order). Expire
+             its Checkout Session there, or refund, so nobody pays for a cancelled order.
           3. Keys come from environment variables (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET),
              never from config.toml or the code.
 """

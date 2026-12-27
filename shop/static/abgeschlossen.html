@@ -26,11 +26,7 @@
 </head>
 <body class="admin">
 <div class="proto-bar">Admin-Prototyp · <a href="/">zum Shop</a></div>
-<header class="site">
-  <span class="logo"><img src="/static/logo-mark.png" alt="" width="48" height="40">Admin</span>
-  <nav><a href="/admin">Bestellungen &amp; Druck</a><a href="/admin/anlaesse">Anlässe</a><a href="/admin/abgeschlossen" class="active">Abgeschlossen</a></nav>
-  <button type="button" class="btn" id="reload">Aktualisieren</button>
-</header>
+<header class="site" id="adminHead"></header>
 <main>
   <section class="panel" style="margin-top:24px">
     <div class="book-head">
@@ -64,6 +60,7 @@
   </section>
 </main>
 <script src="/static/common.js"></script>
+<script src="/static/admin-nav.js"></script>
 <script>
 'use strict';
 let months = [], orders = [], orderTotal = 0;
@@ -86,6 +83,26 @@ function bars(roll, sheet, max) {
   return `<span class="bar" style="width:${w(roll)}px"></span>${sheet ? `<span class="bar sheet" style="width:${w(sheet)}px"></span>` : ''}`;
 }
 
+// Money of a month: what came in (without VAT and postage) and what paper and ink cost.
+const incomeOf = (m) => (m.income?.net_cents || 0) + (m.other_income_cents || 0);
+const costOf = (m) => m.paper_cents + m.ink_cents + (m.other_expense_cents || 0);
+const chf = (c) => money(Math.round(c));
+function moneyPart(m) {
+  const cost = costOf(m), income = incomeOf(m), own = m.cost_cents, notes = [];
+  if (m.unpriced) notes.push(`${m.unpriced} Bogen ohne Einkaufspreis`);
+  if (m.no_ink) notes.push(`${m.no_ink} Bogen ohne Tintenangaben`);
+  if (m.other_open) notes.push(`${m.other_open} Anlässe oder Importe ohne Einnahmen (eintragen unter «Preise & Kosten»)`);
+  return `<h3>Einnahmen und Material</h3><div class="stats">
+      <div><span>Einnahmen (ohne MWST, Porto)</span><strong>${chf(income)}</strong></div>
+      <div><span>Papier</span><strong>${chf(m.paper_cents)}</strong></div>
+      <div><span>Tinte${m.ink_ml ? ` (${n(Math.round(m.ink_ml))} ml)` : ''}</span><strong>${chf(m.ink_cents)}</strong></div>
+      ${m.other_expense_cents ? `<div><span>Weitere Ausgaben (Anlässe)</span><strong>${chf(m.other_expense_cents)}</strong></div>` : ''}
+      <div><span>Marge nach Material</span><strong class="${income - cost < 0 ? 'q-bad' : 'q-good'}">${chf(income - cost)}</strong></div></div>
+    <p class="muted small">Einnahmen: Shop ${chf(m.income?.net_cents || 0)} · Anlässe und Druck-PC ${chf(m.other_income_cents || 0)}. Material: Shop ${chf(own.shop)} · Anlässe ${chf(own.events)} · Druck-PC ${chf(own.local)}${m.maintenance_cents ? ` · Düsenpflege ${chf(m.maintenance_cents)}` : ''}.
+      Shop-Einnahmen zählen am Tag der Zahlung, die eines Anlasses im Monat seines letzten Drucks, Material am Tag des Drucks.</p>
+    ${notes.length ? `<p class="small warn">Unvollständig: ${esc(notes.join(', '))}.</p>` : ''}`;
+}
+
 function renderMonth() {
   const m = months.find((x) => x.month === $('month').value);
   $('csv').href = `/api/admin/print-book.csv${m ? `?month=${m.month}` : ''}`;
@@ -96,13 +113,14 @@ function renderMonth() {
   $('book').innerHTML = `
     <div class="stats">
       <div><span>Drucke</span><strong>${n(m.prints)}</strong></div>
-      <div><span>Shop · Anlässe</span><strong>${n(m.shop)} · ${n(m.events)}</strong></div>
+      <div><span>Shop · Anlässe · Druck-PC</span><strong>${n(m.shop)} · ${n(m.events)} · ${n(m.local)}</strong></div>
       <div><span>davon Nachdrucke</span><strong>${n(m.reprints)}</strong></div>
       <div><span>Rolle · Einzelblatt</span><strong>${n(m.roll)} · ${n(m.sheet)}</strong></div>
       <div><span>Druckfläche</span><strong>${m.area_m2.toLocaleString('de-CH')} m²</strong></div>
       <div><span>Rolle verbraucht</span><strong>${meters(rollM)}</strong></div>
       <div><span>Blätter verbraucht</span><strong>${n(sheets)}</strong></div>
     </div>
+    ${moneyPart(m)}
     <p class="legend"><i></i>Rolle<i class="sheet"></i>Einzelblatt</p>
     <div class="book-cols">
       <div><h3>Nach Grösse</h3><table class="data">
@@ -123,12 +141,13 @@ function renderMonth() {
 }
 
 function renderYear() {
-  $('yearTable').innerHTML = months.length ? `<thead><tr><th>Monat</th><th class="n">Drucke</th><th class="n">Shop</th><th class="n">Anlässe</th>
-      <th class="n">Rolle</th><th class="n">Blatt</th><th class="n">Fläche</th><th class="n">Rolle verbraucht</th><th class="n">Blätter</th></tr></thead>
+  $('yearTable').innerHTML = months.length ? `<thead><tr><th>Monat</th><th class="n">Drucke</th><th class="n">Shop</th><th class="n">Anlässe</th><th class="n">Druck-PC</th>
+      <th class="n">Rolle</th><th class="n">Blatt</th><th class="n">Fläche</th><th class="n">Rolle verbraucht</th><th class="n">Blätter</th><th class="n">Einnahmen</th><th class="n">Ausgaben</th><th class="n">Marge</th></tr></thead>
     <tbody>${months.map((m) => `<tr class="month-row ${m.month === $('month').value ? 'on' : ''}" data-month="${m.month}">
-      <td>${monthName(m.month)}</td><td class="n"><strong>${n(m.prints)}</strong></td><td class="n">${n(m.shop)}</td><td class="n">${n(m.events)}</td>
+      <td>${monthName(m.month)}</td><td class="n"><strong>${n(m.prints)}</strong></td><td class="n">${n(m.shop)}</td><td class="n">${n(m.events)}</td><td class="n">${n(m.local)}</td>
       <td class="n">${n(m.roll)}</td><td class="n">${n(m.sheet)}</td><td class="n">${m.area_m2.toLocaleString('de-CH')} m²</td>
-      <td class="n">${meters(m.roll_used.reduce((s, r) => s + r.mm, 0))}</td><td class="n">${n(m.sheets_used.reduce((s, r) => s + r.count, 0))}</td></tr>`).join('')}</tbody>`
+      <td class="n">${meters(m.roll_used.reduce((s, r) => s + r.mm, 0))}</td><td class="n">${n(m.sheets_used.reduce((s, r) => s + r.count, 0))}</td>
+      <td class="n">${chf(incomeOf(m))}</td><td class="n">${chf(costOf(m))}${m.unpriced || m.no_ink || m.other_open ? '<span class="q-ok" title="unvollständig">*</span>' : ''}</td><td class="n"><strong>${chf(incomeOf(m) - costOf(m))}</strong></td></tr>`).join('')}</tbody>`
     : '<tbody><tr><td class="muted">Noch keine Drucke.</td></tr></tbody>';
 }
 $('yearTable').onclick = (e) => {

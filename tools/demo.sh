@@ -2,7 +2,7 @@
 # Local test on the development Mac: fake orders -> layout -> PDF + preview. Nothing is printed.
 #   tools/demo.sh          10 test orders
 #   tools/demo.sh 25       25 test orders
-# Deletes the previous test data (./data and the local database) first.
+# Deletes the previous test data first: ./data and the local folder (orders, shop accounts, photos to import).
 set -e
 cd "$(dirname "$0")/.."
 grep -q '^backend = "dryrun"' config.toml || { echo "Abbruch: backend in config.toml ist nicht dryrun"; exit 1; }

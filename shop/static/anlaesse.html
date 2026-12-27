@@ -14,7 +14,6 @@
     .job-list a.active { background: var(--accent-soft); }
     .job-list a small { color: var(--muted); display: block; }
     .pool-row { border-top: 1px solid var(--line); padding: 10px 0; }
-    .pool-row:first-child { border-top: 0; }
     .tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); }
     .tag.bad, .tag.fehler, .tag.unklar { background: #fbeaea; color: var(--bad); }
     .tag.warn, .tag.unterwegs, .tag.wartet { background: #fbf1e6; color: var(--warn); }
@@ -42,6 +41,48 @@
     .data input, .data select { font: inherit; font-size: 13px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 6px; }
     .data input[type=number] { width: 64px; }
     .data img { width: 44px; height: 44px; object-fit: cover; border-radius: 4px; display: block; }
+    .data td .print { width: 56px; height: 56px; display: block; }
+    .print { filter: drop-shadow(0 1px 3px rgba(0,0,0,.3)); }
+    .sums { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+    .guest { border-top: 1px solid var(--line); padding: 14px 0; }
+    .guest-head { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; margin-bottom: 10px; }
+    .guest-head .end { margin-left: auto; display: flex; gap: 14px; }
+    .prints { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+    .prints .card { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; font-size: 13px; display: flex; flex-direction: column; }
+    .prints .card.ask { border: 2px solid var(--warn); }
+    .prints .card.new { border-color: var(--accent); }
+    .prints .view { background: #e6e2d9; height: 170px; padding: 14px; display: grid; place-items: center; position: relative; }
+    .prints .view .print { width: 100%; height: 142px; }
+    .prints .view .tag { position: absolute; top: 6px; left: 6px; }
+    .prints .text { padding: 9px 10px; display: grid; gap: 3px; flex: 1; align-content: start; }
+    .prints .text > span { overflow-wrap: anywhere; }
+    .prints select { font: inherit; font-size: 13px; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; width: 100%; }
+    .prints .acts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+    .prints.small-cards { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); margin-top: 10px; }
+    .prints.small-cards .view { height: 100px; } .prints.small-cards .view .print { height: 76px; }
+    .papers { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+    .papers .pp { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 13px; align-content: start; }
+    .papers .pp.on { border-color: var(--accent); background: var(--accent-soft); }
+    .papers .pp > label { display: contents; cursor: pointer; }
+    .papers .pp > label input { width: 18px; height: 18px; accent-color: var(--accent); grid-row: span 3; }
+    .papers .pp > .limit { grid-column: 1 / -1; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); display: grid; gap: 4px; }
+    .preset-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
+    .preset-row select { width: auto; max-width: 100%; font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+    .preset-row .btn { padding: 6px 14px; font-size: 14px; }
+    .pools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: #efece4; border-radius: 12px; padding: 4px; margin-bottom: 18px; }
+    .pools button { font: inherit; font-weight: 600; border: 0; background: none; color: inherit; border-radius: 9px; padding: 11px 6px; cursor: pointer; }
+    .pools button[aria-selected=true] { background: var(--accent); color: #fff; }
+    .pools .n { font-weight: 400; opacity: .8; }
+    .pools .n.warn { background: var(--warn); color: #fff; opacity: 1; border-radius: 99px; padding: 1px 8px; font-weight: 600; }
+    .pool-row { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
+    .pool-row > div { flex: 1; min-width: 220px; }
+    .prints input[type=number] { font: inherit; font-size: 13px; width: 60px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
+    .prints input[type=number][data-k=copies] { width: 50px; }
+    .prints .btn.small { padding: 6px 12px; font-size: 13px; }
+    .on-sheet { display: grid; gap: 4px; max-height: 260px; overflow: auto; }
+    .on-sheet > div { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 13px; }
+    .on-sheet > div.on { border-color: var(--accent); background: var(--accent-soft); }
+    .on-sheet .print { width: 38px; height: 38px; flex: none; } .on-sheet span { flex: 1; } .on-sheet .btn { padding: 5px 10px; font-size: 13px; white-space: nowrap; } .prints .switch { margin-top: 0; }
     .sheet-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
     .sheet-tabs button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 5px 10px; font: inherit; font-size: 13px; cursor: pointer; }
     .sheet-tabs button.on { border-color: var(--accent); background: var(--accent-soft); }
@@ -57,35 +98,33 @@
     .code { font: 600 22px ui-monospace, Menlo, monospace; letter-spacing: .12em; }
     .rel { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
     .rel:first-child { border-top: 0; }
+    .cap { border-top: 1px solid var(--line); padding: 10px 0; font-size: 14px; }
+    .cap .big { font-size: 20px; font-weight: 600; }
+    .margin-row { display: grid; grid-template-columns: auto minmax(120px, 1fr) auto; gap: 12px; align-items: center; margin: 12px 0; font-size: 14px; }
+    .margin-row input { width: 100%; accent-color: var(--accent); }
+    .settle { max-width: 520px; } .settle td.n { text-align: right; white-space: nowrap; } .settle input[type=number] { width: 100px; text-align: right; }
+    .settle .sum td { border-top: 2px solid var(--ink); font-weight: 600; }
+    #money .stats { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+    .scroll-x { overflow-x: auto; }
     .empty-state { text-align: center; color: var(--muted); padding: 60px 20px; }
   </style>
 </head>
 <body class="admin">
 <div class="proto-bar" id="protoBar">Admin-Prototyp · <a href="/">zum Shop</a></div>
-<header class="site">
-  <span class="logo"><img src="/static/logo-mark.png" alt="" width="48" height="40">Admin</span>
-  <nav><a href="/admin">Bestellungen &amp; Druck</a><a href="/admin/anlaesse" class="active">Anlässe</a><a href="/admin/abgeschlossen">Abgeschlossen</a></nav>
-  <button type="button" class="btn" id="reload">Aktualisieren</button>
-</header>
+<header class="site" id="adminHead"></header>
 <main>
   <div class="ev-grid">
     <div class="side">
       <section class="panel">
         <h2>Anlässe</h2>
         <div class="job-list" id="jobs"></div>
-        <form id="newJob" class="buttons"><input id="newName" placeholder="Neuer Anlass, z. B. Weihnachtsmarkt" style="flex:1;padding:8px;border:1px solid var(--line);border-radius:8px;font:inherit">
+        <form id="newJob" class="buttons"><input id="newName" placeholder="Neuer Anlass, z. B. Weihnachtsmarkt" style="flex:1;min-width:150px;padding:8px;border:1px solid var(--line);border-radius:8px;font:inherit">
+          <select id="newPreset" aria-label="Voreinstellung" hidden style="padding:8px;border:1px solid var(--line);border-radius:8px;font:inherit;max-width:100%"></select>
           <button class="btn primary">Anlegen</button></form>
       </section>
       <section class="panel">
-        <h2>Rollen-Pool</h2>
-        <p class="muted small">Rollendrucke aller Anlässe sammeln sich hier. Erst «Rollendruck starten» schickt alle
-          wartenden Drucke eines Papiers zusammen an die Druckstation; dort werden sie automatisch angeordnet,
-          damit möglichst wenig Rolle übrig bleibt.</p>
-        <div id="pool"></div>
-      </section>
-      <section class="panel">
-        <h2>Lager</h2>
-        <div id="stockPanel"></div>
+        <h2>Reicht noch für</h2>
+        <div id="capacity"></div>
       </section>
     </div>
 
@@ -101,10 +140,26 @@
           <p class="muted small" id="jobInfo"></p>
         </section>
 
-        <section class="panel">
-          <h2>Fotos</h2>
+        <section class="panel" id="work">
+          <div class="pools" id="pools" role="tablist" aria-label="Drucke dieses Anlasses">
+            <button type="button" role="tab" data-pool="roll" aria-controls="paneRoll">Rolle <span class="n" id="nRoll"></span></button>
+            <button type="button" role="tab" data-pool="sheet" aria-controls="paneSheet">Blattware <span class="n" id="nSheet"></span></button>
+            <button type="button" role="tab" data-pool="asks" aria-controls="paneAsks">Anträge <span class="n" id="nAsks"></span></button>
+          </div>
+          <div id="paneRoll" role="tabpanel">
+            <div id="pool"></div>
+            <div id="rollItems"></div>
+          </div>
+          <div id="paneSheet" role="tabpanel" hidden>
+            <div class="sheet-tabs" id="sheetTabs"></div>
+            <div id="sheetEditor"></div>
+          </div>
+          <div id="paneAsks" role="tabpanel" hidden><div id="inbox"></div></div>
+        </section>
+
+        <section class="panel" id="uploadPanel">
+          <h2 id="uploadHead">Eigene Fotos</h2>
           <div class="defaults">
-            <div class="field">Druck auf <span class="seg" id="kindSeg"><button type="button" data-kind="roll" class="on">Rolle</button><button type="button" data-kind="sheet">Einzelblatt</button></span></div>
             <label class="field">Grösse <select id="dSize"></select></label>
             <label class="field" id="dCustomBox" hidden>Breite × Höhe (mm)
               <span><input id="dW" type="number" min="10" style="width:70px"> × <input id="dH" type="number" min="10" style="width:70px"></span></label>
@@ -114,11 +169,25 @@
             <label class="field">Anzahl <input id="dCopies" type="number" min="1" max="100" value="1" style="width:64px"></label>
             <label class="check" id="dBorderlessBox"><input type="checkbox" id="dBorderless"> randlos</label>
           </div>
-          <div class="drop" id="drop">Fotos hierher ziehen oder <u>auswählen</u> (JPEG, PNG, TIFF). Sie werden mit den Einstellungen oben eingeplant.
-            <input type="file" id="fileInput" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,image/jpeg,image/png,image/tiff" hidden></div>
+          <div class="drop" id="drop">Fotos hierher ziehen oder <u>auswählen</u> (<span id="formats">JPEG, PNG, TIFF</span>). Sie werden mit den Einstellungen oben eingeplant.
+            <input type="file" id="fileInput" multiple hidden></div>
           <p class="small" id="uploadMsg" hidden></p>
           <div class="tray" id="tray"></div>
           <p class="muted small">Klick auf ein Foto plant es nochmals mit den Einstellungen oben ein (z. B. eine zweite Grösse).</p>
+        </section>
+
+        <section class="panel">
+          <h2>Freigaben und Druckstatus</h2>
+          <div id="releases"></div>
+        </section>
+
+        <section class="panel">
+          <h2>Papiere für diesen Anlass</h2>
+          <p class="muted small">Eingeschaltete Papiere können Gäste frei wählen. Ausgeschaltete, die an Lager sind,
+            können sie nur anfragen; ihr sagt unter «Anträge» Ja oder Nein. Was schon eingeplant ist, bleibt. Neue Papiere legst du unter <a href="/admin#papier">Papier &amp; Lager</a> an.</p>
+          <div class="preset-row" id="presetRow"></div>
+          <div class="papers" id="papers"></div>
+          <label class="check"><input type="checkbox" id="freeSize"> Freie Grösse auf der Rolle: Gäste dürfen jede Grösse bis zur Obergrenze eingeben</label>
         </section>
 
         <section class="panel">
@@ -127,27 +196,21 @@
         </section>
 
         <section class="panel">
-          <h2>Rollendrucke dieses Anlasses</h2>
-          <p class="muted small">Warten im Rollen-Pool (links). Grösse, Papier und Anzahl lassen sich ändern, bis der Rollendruck startet.</p>
-          <div id="rollItems"></div>
+          <h2>Preise für Teilnehmer</h2>
+          <div id="pay"></div>
         </section>
 
         <section class="panel">
-          <h2>Einzelblätter</h2>
-          <div class="sheet-tabs" id="sheetTabs"></div>
-          <div id="sheetEditor"></div>
-        </section>
-
-        <section class="panel">
-          <h2>Freigaben und Druckstatus</h2>
-          <div id="releases"></div>
+          <h2>Abrechnung</h2>
+          <div id="money"></div>
         </section>
       </div>
     </div>
   </div>
 </main>
 <script src="/static/common.js"></script>
-<script src="/static/lager.js"></script>
+<script src="/static/admin-nav.js"></script>
+<script src="/static/crop.js"></script>
 <script src="/static/anlaesse.js"></script>
 </body>
 </html>

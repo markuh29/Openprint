@@ -7,7 +7,9 @@ Erzeugt bei jedem Aufruf 8 weitere Bestellungen und nimmt die anderen Papiere au
 (im Admin unter «Papiere im Shop» wieder einschaltbar). Nur für Tests, nie auf dem Drucker-PC.
 """
 import io
+import os
 import random
+import secrets
 import sys
 from pathlib import Path
 
@@ -16,6 +18,8 @@ from PIL import Image, ImageDraw, ImageFont
 import shop.app
 
 app = shop.app.app.test_client()
+os.environ["OPENPRINT_ADMIN_PASSWORD"] = secrets.token_hex(16)    # nur in diesem Prozess: gibt es schon ein
+app.post("/api/admin/login", json={"password": os.environ["OPENPRINT_ADMIN_PASSWORD"]})   # Admin-Konto, geht es trotzdem
 PAPER = "canon-pro-luster"
 rnd = random.Random(2027)
 

@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import backends, db, intake, planner, render, stock
+from . import backends, costs, db, intake, planner, render, stock
 from .config import Config
 
 log = logging.getLogger("autoprint")
@@ -575,11 +575,13 @@ def _print(cfg: Config, conn: sqlite3.Connection, plan: planner.Plan, manual_rea
                          " WHERE batch_id=?", (batch_id,))
         conn.execute("COMMIT")
         if not exc.safe_to_retry:   # may have been printed: count it, the rest is rather too short than too long
+            costs.book(cfg, conn, batch_id)
             stock.use_roll(conn, plan.paper_id, plan.length_mm, f"{batch_id} (unklar)")
         log.error("Batch %s nicht gedruckt: %s", batch_id, exc)
         return f"Fehler: {exc}"
 
     mark_printed(conn, batch_id)
+    costs.book(cfg, conn, batch_id)
     stock.use_roll(conn, plan.paper_id, plan.length_mm, batch_id)
     log.info("Batch %s: %s", batch_id, msg)
     return f"Batch {batch_id}: {msg}"
@@ -610,6 +612,7 @@ def _maintenance(cfg: Config, conn: sqlite3.Connection, idle: float) -> str:
         log.error("Düsenpflege %s nicht gedruckt: %s", batch_id, exc)
         return f"Fehler: {exc}"
     mark_printed(conn, batch_id)
+    costs.book(cfg, conn, batch_id)
     stock.use_roll(conn, paper_id, cfg.layout.min_length_mm, batch_id)
     log.info("%s: %s", reason, msg)
     return f"Batch {batch_id} ({reason}): {msg}"

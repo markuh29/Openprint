@@ -59,13 +59,23 @@ eingestellten Modells.
    ]
    ```
 
+   Optional, Richtwerte für die Kostenrechnung (bis eigene Werte und Einkäufe da sind):
+
+   ```toml
+   [ink]
+   ml_a4 = 1.0                         # Tinte pro bedrucktem A4, mit Düsenreinigung
+   tanks = [                           # Patronen, Preise in CHF ohne MWST; es gilt die grösste
+     { name = "PFI-3700", ml = 700, chf = 280 },
+   ]
+   ```
+
 3. `papers.toml` mit mindestens einem Papier (`name`, `roll_width_mm`, optional `icc`,
    `intent`, `bpc`, `windows_queue`, `windows_queue_sheet`, `windows_queue_borderless`,
    `windows_queue_sheet_borderless`, `description`, `intern` = nur für Anlässe, nicht im Shop). Die Rollenbreite muss in den Bereich aus
    `printer.toml` passen; `roll_width_mm = 0` heisst: dieses Papier gibt es nur als Einzelblätter.
    Papiere lassen sich auch im Admin anlegen (`steuerung/papiere.json`, gleiche Felder); bei gleichem
    Namen gilt `papers.toml`.
-4. In `config.toml` `printer_model` setzen und mit `backend = "dryrun"` testen: Batches bauen,
+4. In `config.toml` `printer_model` setzen (oder im Admin unter «Druck» wählen) und mit `backend = "dryrun"` testen: Batches bauen,
    PDF ansehen, dann am Gerät prüfen.
 
 Ein eigenes Modell kann auch neben der `config.toml` in einem Ordner `printers/` liegen; es geht

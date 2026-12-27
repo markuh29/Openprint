@@ -254,13 +254,47 @@ def cmd_print_station(cfg, conn, args) -> int:
     return 0
 
 
+def cmd_import(cfg, conn, args) -> int:
+    """Hand photos (files or whole folders) over to the inbox; the originals stay where they are."""
+    import dataclasses
+
+    from . import colorpipe, ingest
+    try:
+        a, b = (float(v) * 10 for v in args.size.lower().replace("×", "x").split("x"))
+    except ValueError:
+        print("Grösse in cm angeben, z. B. --size 20x30")
+        return 1
+    folders: dict[Path, list[str]] = {}
+    for p in args.files:
+        path = Path(p).expanduser().resolve()
+        found = sorted(f for f in path.iterdir() if colorpipe.accepts(f.name)) if path.is_dir() else [path]
+        for f in found:
+            folders.setdefault(f.parent, []).append(f.name)
+    if not folders:
+        print("Keine Fotos gefunden.")
+        return 1
+    choice = {"paper": args.paper, "width_mm": a, "height_mm": b, "border_mm": args.border * 10,
+              "fit": "fit" if args.whole else "fill", "copies": args.copies, "due": args.due, "label": args.label}
+    failed = 0
+    for folder, names in folders.items():
+        there = dataclasses.replace(cfg, paths=dataclasses.replace(cfg.paths, ingest=folder))
+        r = ingest.enqueue(there, conn, names, choice, keep=True)
+        print(f"{folder}: {len(r['items'])} Foto(s) im Eingang" + (f" als {r['order_id']}" if r["order_id"] else ""))
+        for x in r["problems"]:
+            print(f"  nicht übernommen: {x['name']}: {x['error']}")
+        failed += len(r["problems"])
+    return 1 if failed else 0
+
+
 def cmd_stock(cfg, conn, args) -> int:
     """Show the paper stock, or change it."""
     from . import stock
     try:
         if args.roll:
+            if args.new and args.price is None:
+                raise stock.StockError("Neue Rolle: bitte mit --price den Einkaufspreis angeben (CHF ohne MWST)")
             print(stock.set_roll(cfg, conn, args.roll[0], float(args.roll[1]) * 1000, "Kommandozeile",
-                                 checked=args.checked, new_roll=args.new))
+                                 checked=args.checked, new_roll=args.new, chf=args.price))
         elif args.sheets:
             print(stock.set_sheets(cfg, conn, args.sheets[0], args.sheets[1], args.sheets[2], "Kommandozeile",
                                    add=args.add))
@@ -318,10 +352,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("batch_id")
     p = sub.add_parser("print-station", help="bestätigte Freigabe der Druckstation drucken (startet die Oberfläche)")
     p.add_argument("entry")
+    p = sub.add_parser("import", help="Fotos (Dateien oder Ordner) in die Warteschlange einlesen")
+    p.add_argument("files", nargs="+", metavar="DATEI")
+    p.add_argument("--paper", required=True, help="Papier-Kennung, siehe papers")
+    p.add_argument("--size", required=True, help="Grösse in cm, z. B. 20x30")
+    p.add_argument("--border", type=float, default=0, help="weisser Rand in cm")
+    p.add_argument("--whole", action="store_true", help="ganzes Bild statt zuschneiden")
+    p.add_argument("--copies", type=int, default=1)
+    p.add_argument("--due", help="Abholdatum YYYY-MM-DD")
+    p.add_argument("--label", help="Beschriftung neben den Schnittmarken, z. B. ein Name")
     p = sub.add_parser("stock", help="Lager: Restlänge der Rollen und Blätter anzeigen oder eintragen")
     p.add_argument("--roll", nargs=2, metavar=("PAPIER", "METER"), help="Restlänge einer Rolle in Metern")
     p.add_argument("--checked", action="store_true", help="mit --roll: Rest gemessen, darf in die Reserve")
     p.add_argument("--new", action="store_true", help="mit --roll: neue Rolle eingelegt")
+    p.add_argument("--price", type=float, metavar="CHF", help="mit --new: Einkaufspreis der Rolle ohne MWST")
     p.add_argument("--sheets", nargs=3, metavar=("PAPIER", "FORMAT", "ANZAHL"), help="Anzahl Einzelblätter")
     p.add_argument("--add", action="store_true", help="mit --sheets: dazuzählen statt setzen")
     p = sub.add_parser("ui-password", help="Passwort für die Oberfläche setzen (nötig für Zugriff von anderen Geräten)")
@@ -346,6 +390,6 @@ def main(argv: list[str] | None = None) -> int:
     conn = db.connect(cfg.paths.db)
     handler = {"run": cmd_run, "status": cmd_status, "preview": cmd_preview, "papers": cmd_papers,
                "set-paper": cmd_set_paper, "cleanup": cmd_cleanup, "release": cmd_release, "mark-printed": cmd_mark_printed,
-               "print-station": cmd_print_station, "stock": cmd_stock,
+               "print-station": cmd_print_station, "stock": cmd_stock, "import": cmd_import,
                "ui-password": cmd_ui_password}[args.cmd]
     return handler(cfg, conn, args)

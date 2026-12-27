@@ -27,6 +27,20 @@ trail_margin_mm = 15             # letzte Schnittkante bis Schnitt
 min_length_mm = 200
 max_length_mm = 3000             # eigene Grenze für normale Batches (der Drucker kann längere)
 
+[ink]
+# Richtwerte für die Kostenrechnung, bis ihr eigene Werte habt (Admin «Preise & Kosten» → «Tinte»).
+# Verbrauch: SCHÄTZUNG, für den PRO-2600 gibt es keine veröffentlichte Messung. Der fast baugleiche
+# PRO-2100 braucht für ein Foto in A1 4,7 ml (= 0,6 ml pro A4), der PRO-1000 0,6 ml pro A4 randlos.
+# Mit Düsenreinigung melden Nutzer 0,7 bis 1,25 ml pro A4; darum 1,0.
+ml_a4 = 1.0
+# Patronen PFI-3100 / 3300 / 3700 (alle 12 Farben gleich teuer): Listenpreise in CHF aus Schweizer
+# Webshops, Dezember 2026, als Preise ohne MWST angenommen (prüfen). Es gilt die grösste Patrone.
+tanks = [
+  { name = "PFI-3100", ml = 160, chf = 78 },
+  { name = "PFI-3300", ml = 330, chf = 152 },
+  { name = "PFI-3700", ml = 700, chf = 280 },
+]
+
 [sheets]
 # Einzelblätter (oberer Einzug), nur für «Manuell drucken» am Druck-PC. Ränder: was der Drucker auf
 # einem Einzelblatt nicht bedrucken kann (alle Werte prüfen). Hochformat, die kurze Seite voran.

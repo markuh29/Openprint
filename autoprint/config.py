@@ -8,7 +8,8 @@ import re
 import tomllib
 from dataclasses import dataclass, field, fields
 
-from .printers import REPO_PRINTERS, PrinterModel, PrinterModelError, load_model
+from . import limits
+from .printers import REPO_PRINTERS, PrinterModel, PrinterModelError, available, load_model
 from pathlib import Path
 
 
@@ -46,7 +47,8 @@ class Layout:
     allow_rotation: bool = True
     render_dpi: int = 300           # images are downsampled to at most this resolution
     jpeg_quality: int = 95          # 0 = embed lossless (much larger PDFs)
-    min_effective_dpi: int = 150    # below this an item is rejected at intake
+    min_effective_dpi: int = 150    # below this an item is rejected at intake; large prints need less
+    min_far_dpi: int = 60           # ... but never less than this (see quality.py)
     preview_dpi: int = 20
     label_pt: float = 6.0
 
@@ -111,6 +113,7 @@ class Paths:
     manual: Path       # manual jobs / events: photos and layouts from the online admin (shared)
     manual_queue: Path # print queue at the printer («Druckstation», local)
     ui_password: Path  # password hash of the printer PC interface
+    ingest: Path       # photos to import at the printer PC (ingest.py)
 
 
 def default_local_dir() -> Path:
@@ -127,6 +130,7 @@ class Config:
     triggers: Triggers
     cleanup: Cleanup = field(default_factory=Cleanup)
     stock: Stock = field(default_factory=Stock)
+    print_limits: dict = field(default_factory=dict)   # largest print per paper set in the admin (limits.py)
     papers: dict[str, Paper] = field(default_factory=dict)
     raw: dict = field(default_factory=dict)   # the whole config.toml, e.g. for [shop]
     trigger_overrides: dict = field(default_factory=dict)  # values set in the admin (steuerung/)
@@ -139,7 +143,24 @@ class Config:
             raise KeyError(f"Unbekanntes Papier '{paper_id}' (nicht in papers.toml)") from None
 
 
-def load(config_path: str | Path = "config.toml", papers_path: str | Path | None = None) -> Config:
+def _model_papers(model: PrinterModel, path: Path, profiles: Path) -> dict[str, Paper]:
+    papers = {}
+    for pid, pr in tomllib.loads(path.read_text(encoding="utf-8")).get("papers", {}).items():
+        paper = Paper(id=pid, **pr)
+        if paper.roll and not model.roll_width_min_mm <= paper.roll_width_mm <= model.roll_width_max_mm:
+            raise PrinterModelError(f"Papier {pid}: Rollenbreite {paper.roll_width_mm:g} mm passt nicht in den "
+                                    f"{model.name} ({model.roll_width_min_mm:g}–{model.roll_width_max_mm:g} mm)")
+        if paper.icc and not Path(paper.icc).is_absolute():
+            paper.icc = str(path.parent / paper.icc)
+        uploaded = profiles / f"{pid}.icc"
+        if uploaded.is_file():
+            paper.icc = str(uploaded)          # uploaded in the admin: wins over papers.toml
+        papers[pid] = paper
+    return papers
+
+
+def load(config_path: str | Path = "config.toml", papers_path: str | Path | None = None, model_id: str | None = None) -> Config:
+    """model_id: this printer instead of the chosen one (to check it before it is chosen)."""
     config_path = Path(config_path).resolve()
     base = config_path.parent
     raw = tomllib.loads(config_path.read_text(encoding="utf-8"))
@@ -168,36 +189,36 @@ def load(config_path: str | Path = "config.toml", papers_path: str | Path | None
         manual=under(shared, "manual", "manuell"),
         manual_queue=under(local, "manual_queue", "druckstation.json"),
         ui_password=under(local, "ui_password", "ui_passwort.txt"),
+        ingest=under(local, "ingest", "einlesen"),
     )
 
-    model_id = raw.get("printer_model")
-    if not model_id:
+    default_model = raw.get("printer_model")
+    if not default_model:
         raise PrinterModelError("config.toml: printer_model fehlt, z. B. printer_model = \"canon-pro-2600\"")
-    model = load_model(model_id, [base / raw.get("printers_dir", "printers"), REPO_PRINTERS])
     printer = Printer(**raw.get("printer", {}))
-    if printer.backend not in model.backends:
-        raise PrinterModelError(f"{model.name} kann nicht per «{printer.backend}» drucken "
-                                f"(möglich: {', '.join(model.backends)})")
 
-    if papers_path:
-        papers_path = Path(papers_path)
-    elif raw.get("papers_file"):                       # own papers file instead of the model's
-        papers_path = base / raw["papers_file"]
+    def printer_and_papers(mid: str) -> tuple[PrinterModel, dict[str, Paper]]:
+        model = load_model(mid, model_folders(base, raw))
+        if printer.backend not in model.backends:
+            raise PrinterModelError(f"{model.name} kann nicht per «{printer.backend}» drucken "
+                                    f"(möglich: {', '.join(model.backends)})")
+        # an own papers file belongs to the printer of config.toml
+        own = papers_path or (base / raw["papers_file"] if raw.get("papers_file") and mid == default_model else None)
+        return model, _model_papers(model, Path(own or model.papers_file), paths.profiles)
+
+    if model_id:
+        model, papers = printer_and_papers(model_id)
     else:
-        papers_path = model.papers_file
-    papers_raw = tomllib.loads(papers_path.read_text(encoding="utf-8")).get("papers", {})
-    papers = {}
-    for pid, pr in papers_raw.items():
-        paper = Paper(id=pid, **pr)
-        if not model.roll_width_min_mm <= paper.roll_width_mm <= model.roll_width_max_mm:
-            raise PrinterModelError(f"Papier {pid}: Rollenbreite {paper.roll_width_mm:g} mm passt nicht in den "
-                                    f"{model.name} ({model.roll_width_min_mm:g}–{model.roll_width_max_mm:g} mm)")
-        if paper.icc and not Path(paper.icc).is_absolute():
-            paper.icc = str(papers_path.parent / paper.icc)
-        uploaded = paths.profiles / f"{pid}.icc"
-        if uploaded.is_file():
-            paper.icc = str(uploaded)          # uploaded in the admin: wins over papers.toml
-        papers[pid] = paper
+        chosen = read_printer_choice(paths.control) or default_model
+        try:
+            model, papers = printer_and_papers(chosen)
+        except (PrinterModelError, OSError, ValueError, TypeError) as exc:
+            if chosen == default_model:
+                raise
+            logging.getLogger("autoprint").warning("Drucker «%s» aus dem Admin ignoriert: %s", chosen, exc)
+            model, papers = printer_and_papers(default_model)
+    if model.id != default_model and printer.default_paper not in papers:
+        printer.default_paper = next((p.id for p in papers.values() if p.roll), "")
     for pid, pr in read_online_papers(paths.control).items():
         if pid in papers:
             continue                                   # papers.toml wins
@@ -232,6 +253,7 @@ def load(config_path: str | Path = "config.toml", papers_path: str | Path | None
         triggers=triggers,
         cleanup=Cleanup(**raw.get("cleanup", {})),
         stock=Stock(**raw.get("stock", {})),
+        print_limits=limits.read(paths.control),
         papers=papers,
         raw=raw,
         trigger_overrides=overrides,
@@ -316,6 +338,51 @@ def write_trigger_overrides(cfg: Config, data: dict) -> dict:
     tmp.write_text(json.dumps(clean, indent=2), encoding="utf-8")
     os.replace(tmp, cfg.paths.control / SETTINGS_FILE)
     return clean
+
+
+# ---------------------------------------------------------------- printer chosen in the admin
+# steuerung/drucker.json {"model": id} replaces printer_model of config.toml, for the shop and the
+# printer PC. A printer that cannot be used here is ignored (load falls back to config.toml).
+
+PRINTER_FILE = "drucker.json"
+
+
+def model_folders(base: Path, raw: dict) -> list[Path]:
+    return [base / raw.get("printers_dir", "printers"), REPO_PRINTERS]
+
+
+def read_printer_choice(control: Path) -> str | None:
+    path = control / PRINTER_FILE
+    if not path.is_file():
+        return None
+    try:
+        return str(json.loads(path.read_text(encoding="utf-8"))["model"])
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        logging.getLogger("autoprint").warning("%s ignoriert: %s", path, exc)
+        return None
+
+
+def printer_choices(config_path: str | Path, raw: dict) -> list[dict]:
+    """Every printer model there is; problem: why it cannot be used with this config.toml."""
+    out = []
+    for mid in available(model_folders(Path(config_path).resolve().parent, raw)):
+        try:
+            m = load(config_path, model_id=mid).model
+            out.append({"id": mid, "name": m.name, "roll_max_mm": m.roll_width_max_mm, "sheets": bool(m.sheets), "problem": None})
+        except (PrinterModelError, OSError, ValueError, TypeError) as exc:
+            out.append({"id": mid, "name": mid, "problem": str(exc)})
+    return out
+
+
+def write_printer_choice(cfg: Config, model_id: str) -> None:
+    path = cfg.paths.control / PRINTER_FILE
+    if model_id == cfg.raw.get("printer_model"):
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps({"model": model_id}), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 # ---------------------------------------------------------------- papers added in the admin

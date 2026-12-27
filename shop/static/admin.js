@@ -1,10 +1,41 @@
-// Admin: orders + print side. Local prototype without login.
+// Admin: orders, print side, papers, pickup dates (the tabs of /admin, see admin-nav.js).
 const PRINT_STATUS = { queued: 'wartet', station: 'wartet an der Druckstation (Einzelblatt)', batched: 'im Batch', printed: 'gedruckt', held: 'zurückgestellt' };
 
+let allOrders = [], queueCounts = {}, nextRun = null, loadedName = '';
+
+const isPrinted = (o) => o.lines.every((l) => ['printed', 'ready', 'picked_up'].includes(l.state));
+const stage = (o) => (o.status === 'paid' ? (isPrinted(o) ? 'pack' : 'todo') : o.status);
+
+function showTiles() {
+  const n = (s) => allOrders.filter((o) => stage(o) === s).length;
+  const tiles = [
+    ['zu drucken', n('todo'), 'todo'], ['schneiden, verpacken', n('pack'), 'pack'], ['abholbereit', n('ready'), 'ready'],
+    ['wartende Drucke', queueCounts.waiting ?? '–', '#druck'],
+    ['nächster Drucklauf', nextRun ? new Date(nextRun).toLocaleDateString('de-CH', { weekday: 'short', day: 'numeric', month: 'numeric' }) : '–', '#druck'],
+    ['eingelegt', esc(loadedName || '–'), '#papier'],
+  ];
+  $('tiles').innerHTML = tiles.map(([label, value, to]) => (to.startsWith('#')
+    ? `<a href="${to}"><strong>${value}</strong><span>${label}</span></a>`
+    : `<button type="button" data-stage="${to}"><strong>${value}</strong><span>${label}</span></button>`)).join('');
+}
+$('tiles').onclick = (e) => {
+  const b = e.target.closest('[data-stage]');
+  if (b) { $('orderFilter').value = b.dataset.stage; showOrders(); }
+};
+$('orderSearch').oninput = $('orderFilter').onchange = () => showOrders();
+
 async function loadOrders() {
-  const orders = await api('/api/admin/orders');
+  allOrders = await api('/api/admin/orders');
+  showOrders();
+}
+
+function showOrders() {
+  showTiles();
+  const q = $('orderSearch').value.trim().toLowerCase(), f = $('orderFilter').value;
+  const orders = allOrders.filter((o) => (!f || stage(o) === f)
+    && (!q || `${o.order_no} ${o.name} ${o.email}`.toLowerCase().includes(q)));
   $('orders').innerHTML = orders.map((o) => {
-    const printed = o.lines.every((l) => ['printed', 'ready', 'picked_up'].includes(l.state));
+    const printed = isPrinted(o);
     const count = o.lines.reduce((s, l) => s + l.copies, 0);
     let status = esc(o.status_text), action = '';
     if (o.status === 'paid' && printed) {
@@ -24,14 +55,14 @@ async function loadOrders() {
       <td><a href="/#/bestellung/${o.order_no}/${o.token}" target="_blank">${esc(o.order_no)}</a></td>
       <td>${pickupCell(o)}
         <br><span class="muted small">bestellt ${date(o.created_at)}</span></td>
-      <td>${esc(o.name)}<br><span class="muted">${esc(o.email)}${o.phone ? `<br>${esc(o.phone)}` : ''}</span></td>
+      <td>${esc(o.name)}${o.role ? ` <span class="role role-${o.role}">${o.role === 'admin' ? 'Admin' : 'Community'}</span>` : ''}<br><span class="muted">${esc(o.email)}${o.phone ? `<br>${esc(o.phone)}` : ''}</span></td>
       <td><div class="mini-thumbs">${o.lines.map((l) => `<img src="${l.thumb}" title="${l.copies} × ${sizeText(l)} · ${esc(l.state_text)}" alt="">`).join('')}</div>
         <span class="muted">${count} Stück</span></td>
-      <td>${money(o.total_cents)}</td>
+      <td>${money(o.total_cents)}${o.discount_cents ? `<br><span class="muted small">Vorteil ${money(o.discount_cents)}</span>` : ''}</td>
       <td>${status}</td>
       <td>${action}</td>
     </tr>`;
-  }).join('') || '<tr><td colspan="7" class="muted">Noch keine Bestellungen</td></tr>';
+  }).join('') || `<tr><td colspan="7" class="muted">${allOrders.length ? 'Keine passende Bestellung' : 'Keine offenen Bestellungen'}</td></tr>`;
   for (const b of $('orders').querySelectorAll('[data-force]')) {
     b.onclick = () => {
       if (!confirm(`Bestellung ${b.dataset.force} sofort drucken, auch wenn der Bogen schlecht ausgenutzt ist?`)) return;
@@ -78,6 +109,9 @@ async function loadQueue() {
     $('loadedSel').innerHTML = q.papers.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
   }
   $('loadedSel').value = q.loaded_paper;
+  loadedName = $('loadedSel').selectedOptions[0]?.textContent || q.loaded_paper;
+  queueCounts = { waiting: q.inbox.length + q.items.filter((i) => i.status === 'queued' || i.status === 'station').length };
+  showTiles();
   $('runBtn').hidden = q.backend !== 'dryrun';
   $('printerName').textContent = q.printer ? `· ${q.printer.name}${q.backend === 'dryrun' ? ' (Testmodus)' : ''}` : '';
   const req = q.print_request;
@@ -88,18 +122,20 @@ async function loadQueue() {
     $('cancelRequest').onclick = async () => { await fetch('/api/print-request', { method: 'DELETE' }); loadQueue(); };
   }
   const inbox = q.inbox.map((n) => `<tr><td>${esc(n.replace('.json', ''))}</td><td colspan="4" class="muted">in der Inbox</td><td>Inbox</td></tr>`);
-  const rows = q.items.map((i) => `<tr title="${esc(i.note || '')}">
+  const shown = q.items.filter((i) => i.status !== 'printed' || $('showPrinted').checked);
+  const rows = shown.map((i) => `<tr title="${esc(i.note || '')}">
     <td>${esc(i.item_id)}</td><td>${cm(i.width_mm)} × ${cm(i.height_mm)}</td>
     <td>${i.border_mm ? cm(i.border_mm) : '–'}</td><td>${esc(i.paper_id)}</td>
-    <td>${Math.round(i.source_dpi || 0)}</td><td>${PRINT_STATUS[i.status] || esc(i.status)}</td></tr>`);
+    <td>${Math.round(i.source_dpi || 0)}${i.quality && !i.quality.optimal ? ` <span class="q-ok small" title="${esc(i.quality.note)}">${esc(i.quality.word)}</span>` : ''}</td><td>${PRINT_STATUS[i.status] || esc(i.status)}</td></tr>`);
   const rejected = q.rejected.map((n) => `<tr><td colspan="6" class="warn">Abgelehnt: ${esc(n.replace('.reason.txt', ''))}</td></tr>`);
-  $('queueBody').innerHTML = rejected.concat(inbox, rows).join('') || '<tr><td colspan="6" class="muted">Keine Drucke</td></tr>';
+  $('queueBody').innerHTML = rejected.concat(inbox, rows).join('') || '<tr><td colspan="6" class="muted">Keine offenen Drucke</td></tr>';
 }
 
 async function printSide(path, body) {
   const buttons = document.querySelectorAll('.buttons button');
   buttons.forEach((b) => (b.disabled = true));
-  $('result').hidden = false;
+  location.hash = '#druck';                       // the result shows there
+  $('resultPanel').hidden = $('result').hidden = false;
   $('decision').className = 'decision';
   $('decision').textContent = 'Arbeite … (Bilder werden zugeschnitten und ins Papierprofil umgerechnet)';
   $('stats').innerHTML = $('rejected').innerHTML = $('sorting').innerHTML = '';
@@ -449,8 +485,11 @@ function pickupCell(o) {
 }
 
 // ---------- papers in the shop ----------
-function showPapers({ papers, points, sizes }) {
-  $('paperList').innerHTML = papers.map((p) => `
+// as store.size_in_range (1 mm slack)
+const inRange = ([a, b], p) => (!p.min_size || (a >= p.min_size[0] - 1 && b >= p.min_size[1] - 1))
+  && (!p.max_size || (a <= p.max_size[0] + 1 && b <= p.max_size[1] + 1));
+function showPapers({ papers, sizes }) {
+  $('paperList').innerHTML = sizeList(sizes) + papers.map((p) => `
     <div class="paper-row" data-id="${esc(p.id)}">
       <select data-k="use" aria-label="Verwendung">
         <option value="shop" ${p.use === 'shop' ? 'selected' : ''}>im Shop bestellbar</option>
@@ -459,12 +498,15 @@ function showPapers({ papers, points, sizes }) {
       </select>
       <input data-k="name" value="${esc(p.name)}" aria-label="Name">
       <textarea data-k="description" rows="2" aria-label="Beschreibung">${esc(p.description || '')}</textarea>
-      <div class="format-prices"><span class="small">Kalkulation</span>${points.map((f) => `
-        <label><span>${esc(f.name)}</span><input type="number" min="0.1" step="0.5" data-f="${esc(f.id)}" value="${p.prices[f.id] ?? ''}" aria-label="Preis ${esc(f.name)} in CHF"></label>`).join('')}
-        <span class="muted small">CHF</span></div>
+      <div class="size-range small"><span>Grössen im Shop</span>
+        <label>von <input data-k="min_size" list="sizeList" value="${sizeInput(p.min_size)}" placeholder="egal" aria-label="${esc(p.name)}: kleinste Grösse"></label>
+        <label>bis <input data-k="max_size" list="sizeList" value="${sizeInput(p.max_size)}" placeholder="egal" aria-label="${esc(p.name)}: grösste Grösse"></label>
+        <span class="muted">z.&nbsp;B. 13 x 18 (cm) oder A3; leer = keine Grenze</span></div>
+      <div class="paper-limit small"><span>Obergrenze überall <span class="muted">(Shop, Gäste, Anlässe, Einlesen; Regler ganz rechts = was der Drucker kann)</span></span>
+        ${LimitBox.html(p.largest, p.physical, p.name)}</div>
       <p class="sale-prices small">${p.sale_cents
-        ? '<span class="muted">Ergibt im Shop:</span> ' + sizes.map((s, i) => `${cm(s[0])}×${cm(s[1])}&nbsp;<strong>${money(p.sale_cents[i])}</strong>`).join(' · ')
-        : (p.use === 'shop' ? '<span class="warn small">Preise unvollständig: so nicht im Shop</span>' : '<span class="muted">Ohne Preise: nicht im Shop.</span>')}
+        ? '<span class="muted">Ergibt im Shop:</span> ' + sizes.map((s, i) => (inRange(s, p) ? `${cm(s[0])}×${cm(s[1])}&nbsp;<strong>${money(p.sale_cents[i])}</strong>` : '')).filter(Boolean).join(' · ')
+        : (p.use === 'shop' ? '<span class="warn small">Keine Preise: so nicht im Shop</span>' : '<span class="muted">Ohne Preise.</span>')} <a href="#kosten">Preise ändern</a>
         ${p.roll ? '' : '<br><span class="muted">Nur Einzelblätter: Kunden sehen nur Grössen, für die ein Blatt an Lager ist. Bestellungen warten an der Druckstation, bis jemand das Blatt einlegt.</span>'}</p>
       <div class="icc-row small">
         <span>ICC-Profil: ${p.icc
@@ -556,12 +598,13 @@ $('newPaper').onsubmit = async (ev) => {
   msg.hidden = false;
 };
 
+LimitBox.bind($('paperList'), () => {});
 $('savePapers').onclick = async () => {
-  const papers = [...$('paperList').children].map((row) => {
+  const papers = [...$('paperList').querySelectorAll('.paper-row')].map((row) => {
     const get = (k) => row.querySelector(`[data-k=${k}]`);
-    const prices = Object.fromEntries([...row.querySelectorAll('[data-f]')].map((i) => [i.dataset.f, i.value]));
     return { id: row.dataset.id, use: get('use').value, name: get('name').value,
-      prices, description: get('description').value };
+      min_size: get('min_size').value, max_size: get('max_size').value, largest: LimitBox.value(row.querySelector('.limit-box')),
+      description: get('description').value };
   });
   const msg = $('paperMsg');
   try {
@@ -576,6 +619,8 @@ $('savePapers').onclick = async () => {
 // ---------- print planning ----------
 function showPlan(s) {
   const v = s.values;
+  nextRun = s.next_run_at;
+  showTiles();
   $('psInterval').value = v.print_interval_days;
   $('psTimes').value = (v.check_times || []).join(', ');
   $('psFinal').value = v.final_check_minutes;
@@ -605,7 +650,25 @@ $('savePlan').onclick = async () => {
   msg.hidden = false;
 };
 
+// ---------- printer model ----------
+let printerNow = '';
+async function loadPrinter() {
+  const r = await api('/api/admin/printer'), now = r.models.find((m) => m.id === r.model);
+  printerNow = r.model;
+  $('printerSel').innerHTML = r.models.map((m) => `<option value="${esc(m.id)}" ${m.problem ? 'disabled' : ''}>${esc(m.name)}${m.problem ? ' (nicht möglich)' : ''}</option>`).join('');
+  $('printerSel').value = r.model;
+  $('printerInfo').textContent = [now?.roll_max_mm ? `Rollen bis ${cm(now.roll_max_mm)} cm` : '', now?.sheets ? 'Einzelblätter' : '',
+    r.models.length === 1 ? 'zurzeit das einzige Modell' : '', ...r.models.filter((m) => m.problem).map((m) => `${m.name}: ${m.problem}`)].filter(Boolean).join(' · ');
+}
+$('printerSel').onchange = async (e) => {
+  const name = e.target.selectedOptions[0].textContent;
+  if (!confirm(`Auf «${name}» umstellen? Ränder, Papiere und Tinten-Richtwerte kommen dann von diesem Modell. Danach die Papiere und Preise prüfen.`)) { e.target.value = printerNow; return; }
+  try { await api('/api/admin/printer', { model: e.target.value }); location.reload(); } catch (err) { e.target.value = printerNow; toast(err.message); }
+};
+loadPrinter();
+
 $('loadedSel').onchange = async (e) => { await api('/api/loaded-paper', { paper: e.target.value }); loadQueue(); };
+$('showPrinted').onchange = () => loadQueue();
 $('layoutBtn').onclick = () => printSide('/api/layout', {});
 $('runBtn').onclick = () => printSide('/api/run', { force: false });
 $('forceBtn').onclick = () => {
@@ -616,7 +679,7 @@ $('forceBtn').onclick = () => {
   if (!confirm(`Jetzt drucken, auch wenn die Ausnutzung noch tief ist?${detail}`)) return;
   printSide('/api/print-request', {});
 };
-$('reload').onclick = () => { loadOrders(); loadQueue(); loadBatches(); loadDateFiles(); loadStock(); };
+$('reload').onclick = () => { loadOrders(); loadQueue(); loadPlan(); loadBatches(); loadDateFiles(); loadStock(); };
 Promise.all([loadPickup(), loadQueue()]).then(loadOrders);
 loadPapers();
 loadPlan();

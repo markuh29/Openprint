@@ -63,6 +63,25 @@ CREATE TABLE IF NOT EXISTS stock_log (
     by           TEXT
 );
 
+CREATE TABLE IF NOT EXISTS purchases (        -- what paper and ink cost, see costs.py
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT NOT NULL,                  -- roll | sheet | ink
+    paper_id     TEXT NOT NULL DEFAULT '',
+    format       TEXT NOT NULL DEFAULT '',       -- sheets: the stock key of the format
+    amount       REAL NOT NULL,                  -- bought: mm of roll, sheets, ml
+    remaining    REAL NOT NULL,
+    price_cents  INTEGER NOT NULL,               -- for the whole amount, without VAT
+    supplier     TEXT NOT NULL DEFAULT '',
+    note         TEXT NOT NULL DEFAULT '',
+    bought_on    TEXT NOT NULL,
+    at           TEXT NOT NULL,
+    by           TEXT NOT NULL DEFAULT '',
+    state        TEXT NOT NULL,                  -- roll: spare | active | used; sheet, ink: open | used
+    opened_at    TEXT,
+    finished_at  TEXT,
+    waste        REAL NOT NULL DEFAULT 0         -- roll: mm left when it was finished
+);
+
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -79,6 +98,10 @@ MIGRATIONS = [
     ("items", "reprint_from", "ALTER TABLE items ADD COLUMN reprint_from TEXT"),  # reprint: the misprint it replaces
     ("batches", "layout", "ALTER TABLE batches ADD COLUMN layout TEXT"),  # JSON: where each print sits (mm)
     ("batches", "medium", "ALTER TABLE batches ADD COLUMN medium TEXT"),  # roll | sheet:<format> (print book)
+    ("batches", "paper_cents", "ALTER TABLE batches ADD COLUMN paper_cents REAL"),  # cost when printed; NULL = unknown
+    ("batches", "ink_cents", "ALTER TABLE batches ADD COLUMN ink_cents REAL"),
+    ("batches", "ink_ml", "ALTER TABLE batches ADD COLUMN ink_ml REAL"),
+    ("batches", "lot_id", "ALTER TABLE batches ADD COLUMN lot_id INTEGER"),  # purchases.id of the roll it was printed on
 ]
 
 
@@ -91,21 +114,43 @@ def parse_iso(value: str) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+INDEXES = """
+CREATE INDEX IF NOT EXISTS items_order ON items(order_id);
+CREATE INDEX IF NOT EXISTS items_batch ON items(batch_id);
+CREATE INDEX IF NOT EXISTS items_reprint_of ON items(reprint_of);
+CREATE INDEX IF NOT EXISTS items_reprint_from ON items(reprint_from);
+"""
+_prepared: set[tuple] = set()   # files whose schema this process has already checked
+
+
+def file_key(path: Path) -> tuple:
+    st = path.stat()
+    return str(path), st.st_dev, st.st_ino      # a deleted and recreated file is checked again
+
+
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, isolation_level=None)  # autocommit; use explicit transactions
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=FULL")
+    key = file_key(path)
+    if key not in _prepared:
+        _prepare(conn)
+        _prepared.add(key)
+    return conn
+
+
+def _prepare(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     for table, column, sql in MIGRATIONS:
         if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
             conn.execute(sql)
+    conn.executescript(INDEXES)
     # reprints made before reprint_from existed: the source is in their note «Nachdruck von <id>[: reason]»
     conn.execute("""UPDATE items SET reprint_from = CASE WHEN instr(substr(note, 15), ':') > 0
                         THEN substr(note, 15, instr(substr(note, 15), ':') - 1) ELSE substr(note, 15) END
                     WHERE reprint_of IS NOT NULL AND reprint_from IS NULL AND note LIKE 'Nachdruck von %'""")
-    return conn
 
 
 def get_meta(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:

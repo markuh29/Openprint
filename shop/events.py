@@ -9,14 +9,17 @@ Guests hand in photos with the event's code at /e/<code>.
 """
 from __future__ import annotations
 
+import base64
+import io
 import json
+import secrets
 
 from flask import Blueprint, current_app, jsonify, request, send_file, send_from_directory
 
-from autoprint import db, manual, stock
+from autoprint import colorpipe, db, manual, stock
 from autoprint.config import load
 
-from . import store
+from . import costs, store
 
 bp = Blueprint("events", __name__)
 
@@ -53,8 +56,28 @@ def _view(c, job: dict) -> dict:
     st = _stock(c)
     data = manual.view(c, job, store.event_papers(c), st)
     data["pool_all"] = manual.roll_pool(c)
-    data["stock"] = st
+    data["stock"], data["capacity"] = st, manual.capacity(c, st)
+    conn = store.connect(c)
+    try:
+        data["money"] = costs.event_money(c, conn, data, st)
+    finally:
+        conn.close()
     return data
+
+
+def _keep_money(c, job: dict) -> None:
+    conn = store.connect(c)
+    try:
+        costs.keep_guest_money(conn, job)
+    finally:
+        conn.close()
+
+
+def _member():
+    """The community member (or admin) logged in on the guest page, or None."""
+    from .app import current_user                    # app imports this module
+    user = current_user()
+    return user if user is not None and user["role"] in ("community", "admin") else None
 
 
 def _stock(c) -> dict | None:
@@ -88,14 +111,18 @@ def page_guest(code):
 @bp.get("/api/admin/events")
 def events():
     c = cfg()
-    return jsonify({"jobs": manual.list_jobs(c), "pool": manual.roll_pool(c), "stock": _stock(c),
+    st = _stock(c)
+    return jsonify({"capacity": manual.capacity(c, st), "presets": sorted(manual.presets(c), key=str.lower), "jobs": manual.list_jobs(c), "pool": manual.roll_pool(c), "stock": st,
                     "backend": c.printer.backend})
 
 
 @bp.post("/api/admin/events")
 def event_new():
     c = cfg()
-    job = manual.new_job(c, str((request.get_json(silent=True) or {}).get("name", "")))
+    body = request.get_json(silent=True) or {}
+    job = manual.new_job(c, str(body.get("name", "")))
+    if body.get("preset"):
+        job = manual.apply_preset(c, job["id"], str(body["preset"]))
     return jsonify(_view(c, job))
 
 
@@ -177,7 +204,15 @@ def event_plan(job_id):
 def event_move(job_id):
     c = cfg()
     body = request.get_json(silent=True) or {}
-    return jsonify(_view(c, manual.move_item(c, job_id, str(body.pop("item", "")), body)))
+    return jsonify(_view(c, manual.move_item(c, job_id, str(body.pop("item", "")), body, _stock(c))))
+
+
+@bp.post("/api/admin/events/<job_id>/crop")
+def event_crop(job_id):
+    """The part of the picture that is printed: {item, crop, w, h}."""
+    c = cfg()
+    body = request.get_json(silent=True) or {}
+    return jsonify(_view(c, manual.set_crop(c, job_id, str(body.get("item", "")), body)))
 
 
 @bp.post("/api/admin/events/<job_id>/arrange")
@@ -190,7 +225,8 @@ def event_arrange(job_id):
 @bp.post("/api/admin/events/<job_id>/submit")
 def event_submit(job_id):
     c = cfg()
-    return jsonify(_view(c, manual.set_submit(c, job_id, request.get_json(silent=True) or {})))
+    _keep_money(c, manual.set_submit(c, job_id, request.get_json(silent=True) or {}))
+    return jsonify(_view(c, manual.auto_assign(c, job_id, _stock(c))))          # e.g. a paper was switched on
 
 
 @bp.post("/api/admin/events/<job_id>/submissions/plan")
@@ -216,10 +252,69 @@ def event_assign(job_id):
     return jsonify(data)
 
 
+@bp.post("/api/admin/events/<job_id>/preset")
+def event_preset(job_id):
+    """{name, action: apply | save | delete}: settings for events, saved by name."""
+    c = cfg()
+    body = request.get_json(silent=True) or {}
+    name, action = str(body.get("name") or ""), body.get("action")
+    if action == "apply":
+        _keep_money(c, manual.apply_preset(c, job_id, name))
+        return jsonify(_view(c, manual.auto_assign(c, job_id, _stock(c))))
+    if action == "save":
+        manual.save_preset(c, name, job_id)
+    elif action == "delete":
+        manual.delete_preset(c, name)
+    else:
+        return error("Unbekannte Aktion")
+    return jsonify(_view(c, manual.load_job(c, job_id)))
+
+
+@bp.post("/api/admin/events/<job_id>/answer")
+def event_answer(job_id):
+    """Yes or no to a paper a guest asked for: {photo, yes}."""
+    c = cfg()
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body.get("yes"), bool):
+        return error("Ja oder Nein fehlt")
+    manual.answer_request(c, job_id, str(body.get("photo", "")), body["yes"])
+    return jsonify(_view(c, manual.auto_assign(c, job_id, _stock(c))))
+
+
 @bp.delete("/api/admin/events/<job_id>/submissions/<sub_id>")
 def event_submission_delete(job_id, sub_id):
     c = cfg()
     return jsonify(_view(c, manual.remove_submission(c, job_id, sub_id)))
+
+
+@bp.post("/api/admin/events/<job_id>/submissions/<sub_id>/paid")
+def event_paid(job_id, sub_id):
+    """{paid: true | false}: this guest has paid everything due now, or the payment is taken back."""
+    c = cfg()
+    paid = (request.get_json(silent=True) or {}).get("paid")
+    if not isinstance(paid, bool):
+        return error("Bezahlt oder nicht?")
+    view = _view(c, manual.load_job(c, job_id))
+    guest = next((g for g in view["money"]["guests"] if g["id"] == sub_id), None)
+    if guest is None:
+        return error("Einreichung nicht gefunden")
+    job = manual.set_paid(c, job_id, sub_id, guest["due_cents"] if paid else 0)
+    _keep_money(c, job)
+    return jsonify(_view(c, job))
+
+
+@bp.post("/api/admin/events/<job_id>/money")
+def event_money(job_id):
+    """{chf, expense}: other income (with VAT) and other expenses (without VAT) of the event."""
+    c = cfg()
+    job = manual.load_job(c, job_id)
+    values = costs.entered(request.get_json(silent=True) or {})
+    conn = store.connect(c)
+    try:
+        costs.save_money(conn, f"manuell-{job_id}", job["name"], **values)
+    finally:
+        conn.close()
+    return jsonify(_view(c, job))
 
 
 @bp.post("/api/admin/events/<job_id>/release")
@@ -285,7 +380,7 @@ def stock_change():
     they change at once, otherwise with the next run there (at most 15 minutes)."""
     c = cfg()
     body = dict(request.get_json(silent=True) or {})
-    if body.get("m") not in (None, ""):
+    if body.get("m") not in (None, ""):             # metres on the page
         try:
             body["mm"] = float(body["m"]) * 1000
         except (TypeError, ValueError):
@@ -311,7 +406,10 @@ def stock_change():
 @bp.get("/api/einreichen/<code>")
 def guest(code):
     c = cfg()
-    info = manual.guest_info(c, manual.job_by_code(c, code), store.event_papers(c), _stock(c))
+    job = manual.job_by_code(c, code)
+    info = manual.guest_info(c, job, store.event_papers(c), _stock(c))
+    info["pay"] = job["submit"]["pay"]
+    info["member"] = {"name": _member()["name"]} if _member() else None
     info["borders_mm"] = store.settings(c, with_prices=False).get("borders_mm", [0])
     return jsonify(info)
 
@@ -320,8 +418,62 @@ def guest(code):
 def guest_new(code):
     c = cfg()
     body = request.get_json(silent=True) or {}
-    sub = manual.new_submission(c, code, body.get("name", ""), body.get("note", ""))
+    user = _member()
+    sub = manual.new_submission(c, code, body.get("name", ""), body.get("note", ""), {"id": user["id"]} if user else None)
     return jsonify({"id": sub["id"]})
+
+
+@bp.post("/api/einreichen/<code>/prices")
+def guest_prices(code):
+    """What prints cost this guest: {items: [{paper, w, h, border}]} → {prices: [rappen with VAT | null]}."""
+    c = cfg()
+    job = manual.job_by_code(c, code)
+    items = (request.get_json(silent=True) or {}).get("items")
+    if not isinstance(items, list) or len(items) > 60:
+        return error("Ungültige Angaben")
+    if _member() or not job["submit"]["pay"]:
+        return jsonify({"prices": [0] * len(items)})
+    unit, offered, out = (_stock(c) or {}).get("costs"), store.event_papers(c), []
+    for i in items:
+        try:
+            w, h, border = (float(i.get(k) or 0) for k in ("w", "h", "border"))
+        except (TypeError, ValueError, AttributeError):
+            return error("Ungültige Angaben")
+        if i.get("paper") not in offered or not (10 <= min(w, h) and max(w, h) <= 3000 and 0 <= border <= 500):
+            return error("Ungültige Angaben")
+        out.append(costs.event_price(c, job, unit, i["paper"], w, h, border))
+    return jsonify({"prices": out})
+
+
+@bp.post("/api/einreichen/<code>/preview")
+def guest_preview(code):
+    """Picture and size of a photo the browser cannot show itself (HEIC, TIFF, PSD). Nothing is kept."""
+    c = cfg()
+    manual.job_by_code(c, code)
+    f = request.files.get("file")
+    if f is None or not colorpipe.accepts(f.filename or ""):
+        return error(f"Nur {colorpipe.formats_text()}")
+    if _file_length(f) > manual.GUEST_MAX_BYTES:
+        return error("Datei zu gross")
+    c.paths.tmp.mkdir(parents=True, exist_ok=True)
+    path = c.paths.tmp / f"gast-{secrets.token_hex(8)}"
+    try:
+        f.save(path)
+        img, info = colorpipe.preview(path, 1400)
+    except Exception as exc:  # noqa: BLE001 - Pillow raises many types for broken files
+        return error(f"Bild nicht lesbar: {colorpipe.reason(exc)}")
+    finally:
+        path.unlink(missing_ok=True)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=82)
+    return jsonify({"width_px": info.width, "height_px": info.height, "color": info.color,
+                    "preview_url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()})
+
+
+@bp.get("/api/einreichen/<code>/<sub_id>")
+def guest_requests(code, sub_id):
+    """The answers to this guest's paper requests."""
+    return jsonify({"requests": manual.guest_requests(cfg(), code, sub_id)})
 
 
 @bp.post("/api/einreichen/<code>/<sub_id>/photos")
@@ -334,6 +486,11 @@ def guest_photo(code, sub_id):
         item = json.loads(request.form.get("item") or "{}")
     except ValueError:
         return error("Ungültige Angaben")
+    st = _stock(c)
+
+    def price(job, sub, r):
+        return costs.event_price(c, job, (st or {}).get("costs"), r["paper"], r["w"], r["h"], r["border_mm"], bool(sub.get("member")))
     photo = manual.add_guest_photo(c, code, sub_id, f.filename or "foto.jpg", f.stream, _file_length(f),
-                                   item, store.event_papers(c), _stock(c))
+                                   item, store.event_papers(c), st, price)
+    manual.auto_assign(c, manual.job_by_code(c, code)["id"], _stock(c))
     return jsonify({"ok": True, "name": photo["name"], "px": [photo["px_w"], photo["px_h"]]})

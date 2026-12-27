@@ -547,6 +547,7 @@ class RunnerTests(PipelineTestBase):
         self.assertEqual(self.conn.execute("SELECT reprint_from FROM items WHERE item_id=?", (third,)).fetchone()[0],
                          f"{a}-n1")
         self.conn.execute("UPDATE items SET reprint_from=NULL, note='Nachdruck von X9: Streifen' WHERE item_id=?", (third,))
+        db._prepared.clear()                                     # like a newly started program:
         db.connect(self.cfg.paths.db).close()                    # older reprints: source from the note
         self.assertEqual(runner.reprinted_as(self.conn, "X9"), third)
         Path(orig["image_path"]).unlink()                        # cleaned up: no reprint any more
@@ -691,6 +692,21 @@ class CropBorderTests(PipelineTestBase):
         # 2400 px wide image, only 10 % of it used for 300 mm: about 32 dpi
         self.add_order(w=300, h=400, px=(2400, 3200), crop={"x": 0, "y": 0, "w": 0.1, "h": 0.1})
         self.assertIn("Auflösung", intake.run(self.cfg, self.conn).rejected[0][1])
+
+    def test_resolution_by_viewing_distance(self):
+        from autoprint import quality
+        self.assertEqual([quality.min_dpi(self.cfg, *s) for s in ((100, 150), (210, 297), (300, 400), (500, 700), (900, 600))],
+                         [150, 150, 116, 68, 60])
+        level = lambda dpi, w, h: quality.judge(self.cfg, dpi, w, h)["level"]  # noqa: E731
+        self.assertEqual([level(d, 600, 900) for d in (300, 200, 100, 70, 59)], ["best", "good", "far", "weak", "bad"])
+        self.assertEqual(level(180, 100, 150), "weak")           # seen from close by: distance does not help
+        self.assertIn("ca. 85 cm", quality.judge(self.cfg, 100, 600, 900)["note"])
+        self.add_order(w=500, h=700, px=(1500, 2100))            # 76 dpi: fine for a large print ...
+        self.add_order(w=200, h=300, px=(787, 1181))             # ... 100 dpi not for a small one
+        result = intake.run(self.cfg, self.conn)
+        self.assertEqual((len(result.accepted), len(result.rejected)), (1, 1))
+        self.cfg.layout.min_far_dpi = 150                        # one limit for all sizes, as before
+        self.assertEqual(quality.min_dpi(self.cfg, 600, 900), 150)
 
 
 class CleanupTests(PipelineTestBase):
@@ -922,6 +938,8 @@ class UiTests(PipelineTestBase):
         self.assertEqual(self.call("/api/stock")[1]["papers"][0]["sheets"][0]["count"], 9)
         self.assertEqual(self.call("/api/station/xyz/confirm", {})[0], 400)
         code, r = self.call("/api/stock", {"kind": "roll", "paper": "canon-pro-luster", "m": "12.5", "new_roll": True})
+        self.assertEqual(code, 400, r)                                             # a new roll needs its price
+        code, r = self.call("/api/stock", {"kind": "roll", "paper": "canon-pro-luster", "m": "12.5", "new_roll": True, "chf": 90})
         self.assertEqual(code, 200, r)
         self.assertEqual(stock.overview(self.cfg, self.conn)["papers"][0]["roll"]["remaining_mm"], 12500)
         code, r = self.call("/api/paper", {"paper": "hfa-photorag-308", "roll_m": "8"})
@@ -1106,7 +1124,7 @@ class EventTests(PipelineTestBase):
 
     def test_stock_from_the_admin_and_the_command_line(self):
         from autoprint import stock
-        stock.request(self.cfg, {"kind": "roll", "paper": "hfa-photorag-308", "mm": 15000, "new_roll": True, "by": "Admin"})
+        stock.request(self.cfg, {"kind": "roll", "paper": "hfa-photorag-308", "mm": 15000, "new_roll": True, "chf": 150, "by": "Admin"})
         stock.request(self.cfg, {"kind": "sheets", "paper": "hfa-photorag-308", "format": "a3plus", "count": 20, "add": True})
         with self.assertRaises(stock.StockError):
             stock.request(self.cfg, {"kind": "roll", "paper": "gibts-nicht", "mm": 1})
@@ -1170,7 +1188,8 @@ class EventTests(PipelineTestBase):
         code = job["submit"]["code"]
         st = lambda: stock.overview(self.cfg, self.conn)  # noqa: E731
         info = manual.guest_info(self.cfg, manual.job_by_code(self.cfg, code.lower()), overview=st())
-        self.assertEqual((info["sizes"], [p["id"] for p in info["papers"]]), ([[100, 150], [150, 200]], ["canon-pro-luster"]))
+        self.assertEqual((info["sizes"], [p["id"] for p in info["papers"]]), ([[100, 150], [150, 200]], ["canon-pro-luster", "hfa-photorag-308"]))
+        self.assertEqual([p["ask"] for p in info["papers"]], [False, True])       # switched off, but in stock: ask
         self.assertEqual(manual.guest_info(self.cfg, job)["papers"], [])          # stock unknown: nothing offered
         with self.assertRaises(manual.ManualError):
             manual.new_submission(self.cfg, code, "  ")
@@ -1183,7 +1202,7 @@ class EventTests(PipelineTestBase):
             item = {"paper": "canon-pro-luster", "width_mm": 150, "height_mm": 100, "fit": "fill", **item}
             return manual.add_guest_photo(self.cfg, code, sub["id"], "a.jpg", io.BytesIO(data), len(data), item,
                                           overview=st())
-        for bad in ({"width_mm": 200, "height_mm": 300}, {"paper": "hfa-photorag-308"}, {"border_mm": 45},
+        for bad in ({"width_mm": 700, "height_mm": 800}, {"width_mm": 40, "height_mm": 60}, {"paper": "gibt-es-nicht"}, {"border_mm": 45},
                     {"crop": {"x": 0.5, "y": 0, "w": 0.8, "h": 1}}, {"fit": "fit", "crop": {"x": 0, "y": 0, "w": 1, "h": 1}}):
             with self.assertRaises(manual.ManualError):
                 add(**bad)
@@ -1217,6 +1236,148 @@ class EventTests(PipelineTestBase):
             manual.new_submission(self.cfg, code, "Ben")
         with self.assertRaises(manual.ManualError):                               # printed: stays
             manual.remove_submission(self.cfg, job["id"], sub["id"])
+
+    def guest_print(self, code, sub, **item):
+        import io
+        from autoprint import manual, stock
+        buf = io.BytesIO()
+        Image.new("RGB", (3000, 2000)).save(buf, "JPEG")
+        buf.seek(0)
+        return manual.add_guest_photo(self.cfg, code, sub, "a.jpg", buf, len(buf.getvalue()),
+                                      {"paper": "hfa-photorag-308", "width_mm": 300, "height_mm": 200, "fit": "fill", **item},
+                                      overview=stock.overview(self.cfg, self.conn))["id"]
+
+    def test_guests_ask_for_papers_switched_off(self):
+        from autoprint import manual, stock
+        st = stock.overview(self.cfg, self.conn)
+        jid = manual.new_job(self.cfg, "Fest")["id"]
+        with self.assertRaises(manual.ManualError):
+            manual.set_submit(self.cfg, jid, {"papers": []})
+        code = manual.set_submit(self.cfg, jid, {"open": True, "sizes": [[200, 300]], "papers": ["canon-pro-luster"]})["submit"]["code"]
+        sub = manual.new_submission(self.cfg, code, "Anna")["id"]
+        a, b = self.guest_print(code, sub), self.guest_print(code, sub)
+        answers = lambda: [r["answer"] for r in manual.guest_requests(self.cfg, code, sub)]  # noqa: E731
+        self.assertEqual(answers(), ["open", "open"])
+        self.assertEqual(manual.guest_requests(self.cfg, code, "sfremd"), [])
+        job, problems = manual.assign(self.cfg, jid, {a: "roll"}, st)              # not without a yes
+        self.assertEqual((job["pool"], len(problems)), ([], 1))
+        self.assertEqual(manual.plan_submissions(self.cfg, jid, overview=st)[0]["pool"], [])
+        manual.answer_request(self.cfg, jid, a, True)
+        manual.answer_request(self.cfg, jid, b, False)
+        manual.set_submit(self.cfg, jid, {"open": False})
+        self.assertEqual(answers(), ["yes", "no"])
+        job, problems = manual.plan_submissions(self.cfg, jid, overview=st)
+        self.assertEqual(([p["photo"] for p in job["pool"]], problems), ([a], []))
+        with self.assertRaises(manual.ManualError):                               # already on the roll
+            manual.answer_request(self.cfg, jid, a, False)
+        manual.answer_request(self.cfg, jid, b, True)                              # changed their mind
+        self.assertEqual(len(manual.plan_submissions(self.cfg, jid, overview=st)[0]["pool"]), 2)
+        # the admin's own photos only on papers that are on; what is planned stays editable
+        own = self.photo(manual.load_job(self.cfg, jid))
+        req = {"kind": "roll", "w": 200, "h": 300, "fit": "fill"}
+        with self.assertRaises(manual.ManualError):
+            manual.plan_photo(self.cfg, jid, own["id"], {**req, "paper": "hfa-photorag-308"})
+        manual.plan_photo(self.cfg, jid, own["id"], {**req, "paper": "canon-pro-luster"})
+
+    def test_guest_prints_go_to_roll_or_sheets_by_themselves(self):
+        from autoprint import manual, stock
+        view = lambda: stock.overview(self.cfg, self.conn)  # noqa: E731
+        stock.set_sheets(self.cfg, self.conn, "canon-pro-luster", "a4", 20)
+        stock.set_sheets(self.cfg, self.conn, "canon-pro-luster", "a3plus", 5)
+        jid = manual.new_job(self.cfg, "Fest")["id"]
+        code = manual.set_submit(self.cfg, jid, {"open": True, "sizes": [[150, 200]], "kind": "ask"})["submit"]["code"]
+        sub = manual.new_submission(self.cfg, code, "Anna")["id"]
+        a = self.guest_print(code, sub, paper="canon-pro-luster", width_mm=200, height_mm=150)
+        b = self.guest_print(code, sub, width_mm=200, height_mm=150)                # Photo Rag: only the roll
+        job = manual.auto_assign(self.cfg, jid, view())
+        self.assertEqual([p["photo"] for p in job["pool"]], [b])                    # the other could go both ways
+        self.assertEqual([x["photo"] for x in manual.inbox(self.cfg, job, view())], [a])
+        manual.set_submit(self.cfg, jid, {"kind": "roll"})
+        rev = manual.load_job(self.cfg, jid)["layout_rev"]
+        job = manual.auto_assign(self.cfg, jid, view())
+        self.assertEqual(([p["photo"] for p in job["pool"]], job["layout_rev"]), ([b, a], rev))   # open pages stay valid
+        # changing or removing one row leaves prints alone that came in meanwhile
+        first, second = job["pool"]
+        job = manual.update(self.cfg, jid, {"pool": [{"id": first["id"], "copies": 4}], "pool_remove": []})
+        self.assertEqual([p["copies"] for p in job["pool"]], [4, 1])
+        job = manual.update(self.cfg, jid, {"pool": [], "pool_remove": [first["id"]]})
+        self.assertEqual([p["id"] for p in job["pool"]], [second["id"]])
+        # over to sheets: the smallest in stock, and back
+        job = manual.move_item(self.cfg, jid, second["id"], {"kind": "sheet"}, view())
+        self.assertEqual((job["pool"], [s["medium"]["format"] for s in job["sheets"]]), ([], ["a4"]))
+        job = manual.move_item(self.cfg, jid, job["sheets"][0]["items"][0]["id"], {"kind": "roll"}, view())
+        self.assertEqual([p["paper"] for p in job["pool"]], ["canon-pro-luster"])
+
+    def test_switch_between_roll_and_sheet(self):
+        from autoprint import manual, stock
+        view = lambda: stock.overview(self.cfg, self.conn)  # noqa: E731
+        jid = manual.new_job(self.cfg, "Fest")["id"]
+        code = manual.set_submit(self.cfg, jid, {"open": True, "sizes": [[150, 200]]})["submit"]["code"]
+        sub = manual.new_submission(self.cfg, code, "Anna")["id"]
+        self.guest_print(code, sub, paper="canon-pro-luster", width_mm=200, height_mm=150, copies=3)
+        job = manual.auto_assign(self.cfg, jid, view())
+        pid = job["pool"][0]["id"]
+        self.assertEqual(manual.view(self.cfg, job, overview=view())["switches"], {})      # no sheets of this paper
+        with self.assertRaises(manual.ManualError):
+            manual.move_item(self.cfg, jid, pid, {"kind": "sheet"}, view())
+        self.assertEqual(manual.load_job(self.cfg, jid)["pool"][0]["copies"], 3)            # nothing lost
+        stock.set_sheets(self.cfg, self.conn, "canon-pro-luster", "a4", 5)
+        self.assertIn("A4", manual.view(self.cfg, job, overview=view())["switches"][pid])
+        job = manual.move_item(self.cfg, jid, pid, {"kind": "sheet", "copies": 1}, view())  # just one of them
+        on_sheet = [i for s in job["sheets"] for i in s["items"]]
+        self.assertEqual((job["pool"][0]["copies"], [(i["w"], i["h"]) for i in on_sheet]), (2, [(200, 150)]))
+        self.assertEqual(manual.view(self.cfg, job, overview=view())["switches"][on_sheet[0]["id"]], "Rolle")
+        job = manual.move_item(self.cfg, jid, on_sheet[0]["id"], {"kind": "roll"}, view())  # back: one row, no empty sheet
+        self.assertEqual(([p["copies"] for p in job["pool"]], job["sheets"]), ([3], []))
+        job = manual.move_item(self.cfg, jid, job["pool"][0]["id"], {"kind": "sheet"}, view())
+        self.conn.execute("DELETE FROM stock WHERE format = ''")
+        iid = job["sheets"][0]["items"][0]["id"]
+        self.assertNotIn(iid, manual.view(self.cfg, job, overview=view())["switches"])
+        with self.assertRaises(manual.ManualError):                                          # no roll
+            manual.move_item(self.cfg, jid, iid, {"kind": "roll"}, view())
+
+    def test_crop_and_border_survive_changes(self):
+        from autoprint import manual, stock
+        stock.set_sheets(self.cfg, self.conn, "canon-pro-luster", "a4", 20)
+        st = stock.overview(self.cfg, self.conn)
+        jid = manual.new_job(self.cfg, "Fest")["id"]
+        code = manual.set_submit(self.cfg, jid, {"open": True, "sizes": [[150, 200]]})["submit"]["code"]
+        sub, crop = manual.new_submission(self.cfg, code, "Anna")["id"], {"x": 0.2, "y": 0.1, "w": 0.6, "h": 0.6}
+        look = dict(paper="canon-pro-luster", width_mm=200, height_mm=150, border_mm=10, crop=crop)
+        a, b = self.guest_print(code, sub, **look), self.guest_print(code, sub, **look)
+        moved = {"x": 0.3, "y": 0.2, "w": 0.5, "h": 0.5}
+        job = manual.set_crop(self.cfg, jid, a, {"crop": moved, "w": 150, "h": 200})  # in the inbox, turned
+        self.assertEqual([(p["request"]["crop"], p["request"]["w"]) for p in job["photos"]], [(moved, 150), (crop, 200)])
+        job, problems = manual.assign(self.cfg, jid, {a: "sheet:a4", b: "roll"}, st)
+        self.assertEqual(problems, [])
+        with self.assertRaises(manual.ManualError):                               # assigned: no longer in the inbox
+            manual.set_crop(self.cfg, jid, a, {"crop": crop})
+        plain = lambda i: {k: v for k, v in i.items() if k not in ("crop", "border_mm")}  # noqa: E731
+        sheets = [{**s, "items": [{**plain(i), "x": i["x"] + 5} for i in s["items"]]} for s in job["sheets"]]
+        job = manual.update(self.cfg, jid, {"sheets": sheets, "layout_rev": job["layout_rev"]})
+        item = job["sheets"][0]["items"][0]
+        self.assertEqual((item["crop"], item["border_mm"]), (moved, 10))
+        job = manual.set_crop(self.cfg, jid, item["id"], {"crop": crop})
+        self.assertEqual(job["sheets"][0]["items"][0]["crop"], crop)
+        job = manual.set_crop(self.cfg, jid, job["pool"][0]["id"], {"crop": moved})
+        self.assertEqual((job["pool"][0]["crop"], job["pool"][0]["border_mm"]), (moved, 10))
+        for bad in ({"crop": {"x": 0.9, "y": 0, "w": 0.5, "h": 1}}, {"crop": moved, "w": 300, "h": 400}):
+            with self.assertRaises(manual.ManualError):
+                manual.set_crop(self.cfg, jid, item["id"], bad)
+        sheets = [{**s, "items": [{**plain(i), "fit": "fit"} for i in s["items"]]} for s in job["sheets"]]
+        job = manual.update(self.cfg, jid, {"sheets": sheets, "layout_rev": job["layout_rev"]})
+        self.assertIsNone(job["sheets"][0]["items"][0].get("crop"))                # the whole picture: no crop
+
+    def test_capacity(self):
+        from autoprint import manual, stock
+        self.conn.execute("DELETE FROM stock")
+        stock.set_roll(self.cfg, self.conn, "canon-pro-luster", 11_000)            # 1 m of it is the reserve
+        stock.set_sheets(self.cfg, self.conn, "canon-pro-luster", "a3plus", 5)
+        cap = manual.capacity(self.cfg, stock.overview(self.cfg, self.conn))
+        self.assertEqual([c["paper"] for c in cap], ["canon-pro-luster"])
+        size = next(s for s in cap[0]["sizes"] if (s["w"], s["h"]) == (200, 300))
+        self.assertEqual(size["roll"], int(10_000 * 610 * 0.7 // (208 * 308)))
+        self.assertEqual(size["sheet"], 5 * manual.sheet_fits(self.cfg, "canon-pro-luster", "a3plus", 200, 300))
 
     def test_guests_get_only_what_is_in_stock(self):
         import io

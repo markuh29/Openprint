@@ -15,7 +15,7 @@ class Editor {
 
   defaults() {
     return { paper: this.C.papers[0].id, sizeIdx: Math.min(1, this.C.sizes.length - 1), custom: null,
-             orient: 'hoch', mode: 'fill', border: 0, zoom: 1, cx: 0.5, cy: 0.5, copies: 1 };
+             orient: 'hoch', mode: 'fill', border: 0, zoom: 1, cx: 0.5, cy: 0.5, copies: 1, distance: 0 };
   }
 
   // Clean slate: no picture, all choices back to the defaults.
@@ -37,16 +37,18 @@ class Editor {
   }
 
   // Sizes of the chosen paper: all, or only those the paper lists (paper.sizes = indexes into
-  // C.sizes, e.g. what is in stock at an event). C.custom === false: no own size.
+  // C.sizes, e.g. what is in stock at an event). paper.custom, else C.custom === false: no own size.
+  // paper.largest = [short, long]: the upper limit for this paper.
   fillSizes() {
     const paper = this.C.papers.find((p) => p.id === this.s.paper) || this.C.papers[0];
     const allowed = paper.sizes || this.C.sizes.map((_, i) => i);
-    if (this.s.sizeIdx === -1 ? this.C.custom === false : !allowed.includes(this.s.sizeIdx)) {
-      this.s.sizeIdx = allowed[0];
+    const custom = paper.custom ?? this.C.custom !== false;
+    if (this.s.sizeIdx === -1 ? !custom : !allowed.includes(this.s.sizeIdx)) {
+      this.s.sizeIdx = allowed.length ? allowed[0] : -1;
       this.s.custom = null;
     }
     $('sizeSel').innerHTML = allowed.map((i) => `<option value="${i}">${cm(this.C.sizes[i][0])} × ${cm(this.C.sizes[i][1])} cm</option>`).join('')
-      + (this.C.custom === false ? '' : '<option value="custom">Eigene Grösse …</option>');
+      + (custom ? `<option value="custom">Eigene Grösse${paper.largest ? ` (bis ${cm(paper.largest[0])} × ${cm(paper.largest[1])} cm)` : ' …'}</option>` : '');
     this.sizesFor = paper.id;
   }
 
@@ -60,6 +62,7 @@ class Editor {
     };
     $('customW').oninput = $('customH').oninput = () => { this.s.custom = this.readCustom(); this.update(); };
     $('borderSel').onchange = (e) => set('border', Number(e.target.value));
+    $('distanceSel').onchange = (e) => set('distance', Number(e.target.value));
     $('orient').onclick = (e) => e.target.dataset.v && set('orient', e.target.dataset.v);
     $('mode').onclick = (e) => e.target.dataset.v && set('mode', e.target.dataset.v);
     $('zoom').oninput = (e) => set('zoom', Number(e.target.value));
@@ -148,6 +151,7 @@ class Editor {
       $('customW').value = s.custom[0] / 10; $('customH').value = s.custom[1] / 10;
     }
     $('borderSel').value = String(s.border);
+    $('distanceSel').value = String(s.distance || 0);
     $('zoom').value = s.zoom;
     if (document.activeElement !== $('copies')) $('copies').value = s.copies;
     for (const id of ['orient', 'mode']) {
@@ -180,23 +184,30 @@ class Editor {
 
   check(g) {
     const C = this.C, out = [];
-    let quality = '–';
+    let quality = '–', note = '';
     if (!g) out.push('Bitte eine Grösse angeben.');
     else {
       const paper = C.papers.find((p) => p.id === this.s.paper);
       const dpi = Math.round(this.dpi);
-      let cls = 'q-good', word = 'sehr gut';
-      if (dpi < C.min_dpi) { cls = 'q-bad'; word = 'zu gering'; out.push(`Die Auflösung reicht für diese Grösse nicht (mindestens ${C.min_dpi} dpi). Kleiner wählen oder weniger zoomen.`); }
-      else if (dpi < C.warn_dpi) { cls = 'q-ok'; word = 'ausreichend'; }
-      else if (dpi < 300) word = 'gut';
-      quality = `<span class="${cls}">${word}</span> <span class="muted">(${dpi} dpi)</span>`;
-      if (Math.min(g.W, g.H) > paper.usable_width_mm) out.push(`Zu gross: höchstens ${cm(paper.usable_width_mm)} cm an der kurzen Seite.`);
+      const q = printQuality(C.quality, this.dpi, g.W, g.H, this.s.distance);
+      if (q.level === 'bad') out.push(`Die Auflösung reicht für diese Grösse nicht (mindestens ${q.min} dpi). Kleiner wählen oder weniger zoomen.`);
+      note = q.note;
+      $('distanceSel').options[0].textContent = `üblich (ca. ${distanceText(q.usual)})`;
+      quality = `<span class="${q.cls}">${q.word}</span> <span class="muted">(${dpi} dpi)</span>`;
+      const top = paper.largest;
+      if (top && (Math.min(g.W, g.H) > top[0] + 1 || Math.max(g.W, g.H) > top[1] + 1)) out.push(`Zu gross: ${paper.name} gibt es bis ${cm(top[0])} × ${cm(top[1])} cm.`);
+      else if (Math.min(g.W, g.H) > paper.usable_width_mm) out.push(`Zu gross: höchstens ${cm(paper.usable_width_mm)} cm an der kurzen Seite.`);
+      const lo = paper.min_size, hi = paper.max_size, a = Math.min(g.W, g.H), b = Math.max(g.W, g.H);
+      if ((lo && (a < lo[0] - 1 || b < lo[1] - 1)) || (hi && (a > hi[0] + 1 || b > hi[1] + 1))) out.push(`Dieses Papier gibt es nur ${paper.range_text}.`);
+      if (Math.min(g.W, g.H) < 50) out.push('Mindestens 5 cm an der kurzen Seite.');
       if (Math.max(g.W, g.H) > C.max_length_mm) out.push('Zu lang.');
       if (Math.min(g.W, g.H) - 2 * this.s.border < 20) out.push('Der weisse Rand ist zu breit für dieses Format.');
       $('factSize').textContent = `${cm(g.W)} × ${cm(g.H)} cm`;
       $('factArea').textContent = g.b ? `${cm(g.W - 2 * g.b)} × ${cm(g.H - 2 * g.b)} cm` : 'randlos';
     }
     $('factDpi').innerHTML = quality;
+    $('dpiNote').textContent = note;
+    $('dpiNote').hidden = !note;
     this.problems = out;
     $('warn').hidden = out.length === 0;
     $('warn').textContent = out.join(' ');

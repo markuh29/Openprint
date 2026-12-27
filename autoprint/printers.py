@@ -55,6 +55,17 @@ class Sheets:
 
 
 @dataclass
+class Ink:
+    """Guide values for the cost calculation (costs.py) until there are own values and purchases."""
+    ml_a4: float | None = None                       # ink per printed A4, cleaning included
+    tanks: list = field(default_factory=list)        # [{name, ml, chf}] smallest first, without VAT
+
+    @property
+    def cents_ml(self) -> float | None:
+        return self.tanks[-1]["chf"] * 100 / self.tanks[-1]["ml"] if self.tanks else None
+
+
+@dataclass
 class PrinterModel:
     id: str
     name: str
@@ -69,6 +80,7 @@ class PrinterModel:
     layout: dict = field(default_factory=dict)
     sheets: Sheets | None = None         # [sheets] in printer.toml: the printer takes single sheets
     borderless_roll_widths_mm: list = field(default_factory=list)   # roll widths it prints borderless
+    ink: Ink = field(default_factory=Ink)                           # [ink] in printer.toml
 
     @property
     def papers_file(self) -> Path:
@@ -96,9 +108,11 @@ def load_model(model_id: str, search: list[Path]) -> PrinterModel:
         raise PrinterModelError(f"{folder.name}/printer.toml [layout]: unbekannt {', '.join(sorted(unknown))}")
     model = PrinterModel(id=model_id, folder=folder, layout=layout,
                          **{k: v for k, v in p.items() if k in PrinterModel.__dataclass_fields__
-                            and k not in ("id", "folder", "layout", "sheets")})
+                            and k not in ("id", "folder", "layout", "sheets", "ink")})
     if "sheets" in raw:
         model.sheets = _load_sheets(folder.name, raw["sheets"])
+    if "ink" in raw:
+        model.ink = _load_ink(folder.name, raw["ink"])
     if not model.name:
         raise PrinterModelError(f"{folder.name}/printer.toml: name fehlt")
     if model.color_space not in SUPPORTED_COLOR_SPACES:
@@ -110,6 +124,17 @@ def load_model(model_id: str, search: list[Path]) -> PrinterModel:
     if "dryrun" not in model.backends:
         model.backends = ["dryrun", *model.backends]     # testing without printing always works
     return model
+
+
+def _load_ink(folder: str, raw: dict) -> Ink:
+    try:
+        tanks = [{"name": str(t.get("name", "")), "ml": float(t["ml"]), "chf": float(t["chf"])} for t in raw.get("tanks", [])]
+        ink = Ink(ml_a4=float(raw["ml_a4"]) if "ml_a4" in raw else None, tanks=sorted(tanks, key=lambda t: t["ml"]))
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise PrinterModelError(f"{folder}/printer.toml [ink]: {exc}") from None
+    if (ink.ml_a4 is not None and not 0 <= ink.ml_a4 <= 50) or any(not (t["ml"] > 0 and t["chf"] >= 0) for t in tanks):
+        raise PrinterModelError(f"{folder}/printer.toml [ink]: Werte ausserhalb der Grenzen")
+    return ink
 
 
 def _load_sheets(folder: str, raw: dict) -> Sheets:

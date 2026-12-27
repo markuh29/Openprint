@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Personen · Admin</title>
+  <link rel="icon" href="/static/favicon.png">
+  <link rel="stylesheet" href="/static/shop.css">
+  <style>
+    .link-box { background: var(--accent-soft); border-radius: 10px; padding: 12px 14px; margin: 12px 0; font-size: 14px; }
+    .link-box input { margin-top: 6px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
+    .open-box { background: #fbf1e6; color: var(--warn); border-radius: 10px; padding: 12px 14px; margin-bottom: 20px; font-size: 14px; }
+    .new-user { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+    .new-user .field { flex: 1; min-width: 170px; }
+    .new-user .btn { padding: 8px 16px; }
+    tr.off td { opacity: .55; } tr.off td:last-child { opacity: 1; }
+    .people select { font-size: 13px; padding: 5px 8px; width: auto; }
+    .people td:last-child { white-space: nowrap; }
+    .people td:last-child .link + .link { margin-left: 12px; }
+    .benefit-table input { width: 90px; font-size: 14px; padding: 6px 8px; }
+    .benefit-table .range { white-space: nowrap; } .benefit-table .range input { width: 104px; }
+    .benefit-table td { vertical-align: middle; }
+  </style>
+</head>
+<body class="admin">
+<div class="proto-bar">Admin-Prototyp · <a href="/">zum Shop</a></div>
+<header class="site" id="adminHead"></header>
+<main>
+  <div class="open-box" id="openBox" hidden><strong>Der Admin ist noch ohne Login offen.</strong>
+    Lege unten ein Konto mit der Stufe «Admin» an und öffne dessen Link, um das Passwort zu setzen. Ab dann brauchen alle
+    Admin-Seiten eine Anmeldung.</div>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Personen</h2>
+      <input id="search" type="search" placeholder="Name oder E-Mail" aria-label="Personen durchsuchen">
+      <select id="roleFilter" aria-label="Stufe"></select></div>
+    <div class="link-box" id="linkBox" hidden></div>
+    <table class="data people">
+      <thead><tr><th>Name</th><th>Stufe</th><th>Bestellungen</th><th>Vorteile erhalten</th><th>Zuletzt angemeldet</th><th></th></tr></thead>
+      <tbody id="users"></tbody>
+    </table>
+  </section>
+
+  <section class="panel" style="margin-top:24px">
+    <h2>Person hinzufügen</h2>
+    <form class="new-user" id="newUser">
+      <label class="field">Name <input name="name" required maxlength="80"></label>
+      <label class="field">E-Mail <input name="email" type="email" required></label>
+      <label class="field">Stufe <select name="role" id="newRole"></select></label>
+      <button class="btn primary">Konto anlegen</button>
+    </form>
+    <p class="muted small">Die Person bekommt per E-Mail einen Link, um ihr Passwort zu setzen (7 Tage gültig, einmal benutzbar).
+      Ist der <a href="/admin/emails">E-Mail-Versand</a> nicht eingerichtet, erscheint der Link hier zum Weitergeben. Wer sich
+      selbst im Shop registriert, ist zuerst Kunde/Kundin. Steht bei einer Person «E-Mail nicht bestätigt», weisst du noch nicht,
+      ob ihr die Adresse wirklich gehört: vor einer höheren Stufe kurz nachfragen.</p>
+  </section>
+
+  <section class="panel" style="margin-top:24px">
+    <h2>Vorteile je Stufe</h2>
+    <p class="muted small">Gelten im Shop, sobald die Person angemeldet ist. Zuerst werden die Gratisdrucke des Monats
+      verwendet (für die teuersten Drucke, für die sie gelten), auf den Rest gibt es den Rabatt. 100 % Rabatt = alles gratis.
+      Bei den Grössen gibst du nur die kleinste und die grösste an, z.&nbsp;B. 13 x 18 (cm) oder A3. Leer = keine Grenze.</p>
+    <form id="benefits">
+      <table class="data benefit-table">
+        <thead><tr><th>Stufe</th><th>Rabatt in %</th><th>Gratisdrucke pro Monat</th><th>gratis nur bis … CHF (0 = alle)</th><th>gratis nur Grössen von – bis</th></tr></thead>
+        <tbody id="benefitRows"></tbody>
+      </table>
+      <div class="buttons"><button class="btn primary">Speichern</button></div>
+    </form>
+  </section>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/admin-nav.js"></script>
+<script>
+'use strict';
+let data = null, myId = null;
+
+async function call(path, method = 'POST', body = {}) {
+  const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (res.status === 401 && d.login) location.href = '/admin/login?next=/admin/personen';
+  if (!res.ok) throw new Error(d.error);
+  return d;
+}
+
+function show(d) {
+  data = d;
+  const roles = Object.entries(d.roles);
+  $('openBox').hidden = !d.open;
+  if (!$('newRole').options.length) {
+    $('newRole').innerHTML = roles.map(([id, name]) => `<option value="${id}">${esc(name)}</option>`).join('');
+    $('newRole').value = d.open ? 'admin' : 'community';
+    $('roleFilter').innerHTML = '<option value="">alle Stufen</option>' + $('newRole').innerHTML;
+  }
+  $('linkBox').hidden = !d.link;
+  if (d.link) {
+    $('linkBox').innerHTML = `Link für <strong>${esc(d.link_for)}</strong>, um das Passwort zu setzen. Er wird nur jetzt gezeigt:
+      <input readonly value="${esc(d.link)}" aria-label="Link"><button type="button" class="link">kopieren</button>`;
+    const input = $('linkBox').querySelector('input');
+    input.onfocus = () => input.select();
+    $('linkBox').querySelector('button').onclick = async () => { await navigator.clipboard.writeText(d.link); toast('Link kopiert'); };
+  }
+  if (!$('sizeList')) document.body.insertAdjacentHTML('beforeend', sizeList(d.sizes));
+  $('benefitRows').innerHTML = roles.map(([id, name]) => {
+    const b = d.benefits[id];
+    const cell = (k, step, max) => `<td><input type="number" min="0" max="${max}" step="${step}" data-k="${k}" value="${b[k]}" aria-label="${esc(name)}: ${k}"></td>`;
+    const size = (k, word) => `<input list="sizeList" data-k="${k}" value="${sizeInput(b[k])}" placeholder="${word}" aria-label="${esc(name)}: Gratisdrucke ${word} Grösse">`;
+    return `<tr data-role="${id}"><td>${esc(name)}</td>${cell('discount_percent', 0.5, 100)}${cell('free_prints', 1, 1000)}${cell('free_max_chf', 0.5, 10000)}
+      <td class="range">${size('free_min_size', 'von')} – ${size('free_max_size', 'bis')}</td></tr>`;
+  }).join('');
+  rows();
+}
+
+function rows() {
+  const q = $('search').value.trim().toLowerCase(), f = $('roleFilter').value;
+  const list = data.users.filter((u) => (!f || u.role === f) && (!q || `${u.name} ${u.email}`.toLowerCase().includes(q)));
+  $('users').innerHTML = list.map((u) => `<tr data-id="${u.id}" class="${u.active ? '' : 'off'}">
+      <td><strong>${esc(u.name)}</strong>${u.id === myId ? ' <span class="muted">(du)</span>' : ''}<br><span class="muted">${esc(u.email)}</span>${u.confirmed ? '' : ' <span class="warn small">E-Mail nicht bestätigt</span>'}</td>
+      <td><select data-act="role" aria-label="Stufe von ${esc(u.name)}">${Object.entries(data.roles).map(([id, n]) => `<option value="${id}" ${id === u.role ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></td>
+      <td>${u.orders}${u.orders ? ` · ${money(u.spent_cents)}` : ''}</td>
+      <td>${u.saved_cents ? money(u.saved_cents) : '–'}</td>
+      <td>${u.has_password ? (u.last_login_at ? date(u.last_login_at) : 'noch nie') : '<span class="warn small">Passwort noch nicht gesetzt</span>'}</td>
+      <td><button type="button" class="link" data-act="link">Passwort-Link</button><button type="button" class="link" data-act="active">${u.active ? 'sperren' : 'entsperren'}</button><button type="button" class="link" data-act="delete">löschen</button></td>
+    </tr>`).join('') || '<tr><td colspan="6" class="muted">Niemand gefunden</td></tr>';
+}
+
+async function run(promise, text) {
+  try { show(await promise); if (text) toast(text); } catch (err) { alert(err.message); show({ ...data, link: null }); }
+}
+const userOf = (el) => data.users.find((u) => u.id === Number(el.closest('tr').dataset.id));
+
+$('users').onchange = (e) => {
+  const u = userOf(e.target), role = e.target.value;
+  if (role === 'admin' && !confirm(`${u.name} zum Admin machen? Admins dürfen alles, auch andere Admins entfernen.`)) return rows();
+  run(call(`/api/admin/users/${u.id}`, 'POST', { role }), `${u.name}: ${data.roles[role]}`);
+};
+$('users').onclick = (e) => {
+  const act = e.target.dataset.act;
+  if (!act || act === 'role') return;
+  const u = userOf(e.target), url = `/api/admin/users/${u.id}`;
+  if (act === 'link') run(call(`${url}/link`));
+  if (act === 'active' && (!u.active || confirm(`${u.name} sperren? Die Person wird überall abgemeldet.`))) run(call(url, 'POST', { active: !u.active }));
+  if (act === 'delete' && confirm(`Konto von ${u.name} löschen? Die Bestellungen bleiben erhalten, gehören aber zu keinem Konto mehr.`)) run(call(url, 'DELETE'), 'Konto gelöscht');
+};
+$('newUser').onsubmit = async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  try {
+    show(await call('/api/admin/users', 'POST', Object.fromEntries(new FormData(form))));
+    form.name.value = form.email.value = '';
+    if (data.mailed) return toast(`Einladung an ${data.mailed} unterwegs`);
+    $('linkBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } catch (err) { alert(err.message); }
+};
+$('benefits').onsubmit = (e) => {
+  e.preventDefault();
+  const body = {};
+  for (const tr of $('benefitRows').children) {
+    body[tr.dataset.role] = Object.fromEntries([...tr.querySelectorAll('input')].map((i) => [i.dataset.k, i.value]));
+  }
+  run(call('/api/admin/benefits', 'POST', body), 'Gespeichert');
+};
+$('search').oninput = $('roleFilter').onchange = rows;
+const load = async () => { myId = (await api('/api/admin/me')).id; show(await api('/api/admin/users')); };
+$('reload').onclick = load;
+load();
+</script>
+</body>
+</html>

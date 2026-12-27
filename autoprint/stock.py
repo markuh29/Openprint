@@ -25,7 +25,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from . import db
+from . import costs, db
 from .config import Config
 
 log = logging.getLogger("autoprint")
@@ -37,8 +37,7 @@ MAX_ROLL_MM = 200_000        # 200 m
 MAX_SHEETS = 100_000
 
 
-class StockError(ValueError):
-    pass
+StockError = costs.CostError
 
 
 def _row(conn: sqlite3.Connection, paper: str, fmt: str):
@@ -73,16 +72,111 @@ def sheet_key(fmt: str | None, w: float | None = None, h: float | None = None) -
 # ---------------------------------------------------------------- changes
 
 def set_roll(cfg: Config, conn: sqlite3.Connection, paper: str, mm, by: str = "", checked: bool = False,
-             new_roll: bool = False) -> str:
-    """Enter the remaining length of a roll. checked: someone measured it (allows the reserve once)."""
+             new_roll: bool = False, chf=None, keep_old: bool = False, purchase: dict | None = None) -> str:
+    """Enter the remaining length of a roll. checked: someone measured it (allows the reserve once).
+    new_roll: another roll was put in, chf is what it cost; keep_old: the old one goes back on the shelf."""
     p = cfg.paper(paper)
     if not p.roll:
         raise StockError(f"{p.name} gibt es nur als Einzelblatt")
     mm = _amount(mm, MAX_ROLL_MM, "Restlänge")
     reason = "neue Rolle" if new_roll else ("Rest geprüft" if checked else "Restlänge eingetragen")
+    if new_roll:
+        price = None if chf is None else costs.cents(chf)
+        if price is not None and mm <= 0:
+            raise StockError("Länge der neuen Rolle fehlt")
+        _put_away(conn, paper, keep_old)
+        if price is not None:
+            costs.add(conn, "roll", paper, "", mm, price, "active", {**(purchase or {}), "by": by})
+    else:
+        costs.set_rest(conn, paper, mm)
     _set(conn, paper, ROLL, mm, reason, by, checked_mm=mm if checked else None)
     log.info("Lager: Rolle %s %s, %.2f m%s", p.name, reason, mm / 1000, f" ({by})" if by else "")
     return f"Rolle {p.name}: {mm / 1000:.2f} m ({reason})"
+
+
+def _put_away(conn: sqlite3.Connection, paper: str, keep: bool) -> None:
+    row = _row(conn, paper, ROLL)
+    costs.put_away(conn, paper, row["amount"] if row else 0.0, keep)
+
+
+def buy(cfg: Config, conn: sqlite3.Connection, data: dict) -> str:
+    """Purchases and prices (costs.KINDS), already checked by costs.check."""
+    kind, by, paper = data["kind"], data["by"], data.get("paper")
+    if kind == "fill_start":
+        db.set_meta(conn, "fill_start", str(data["percent"] / 100))
+        return f"Startwert der Platzausnutzung: {data['percent']:g} %"
+    if kind == "ink_use":
+        db.set_meta(conn, costs.ink_key(cfg), json.dumps({k: data[k] for k in ("ml_a4", "ml_papers", "tank_ml", "tank_chf")}))
+        return "Tinte gespeichert"
+    price = costs.cents(data["chf"]) if "chf" in data else None
+    if kind == "buy_ink":
+        for _ in range(data["count"]):
+            costs.add(conn, "ink", "", "", data["ml"], price, "open", data)
+        return f"Tinte: {data['count']} × {data['ml']:g} ml eingetragen"
+    if kind == "buy_sheets":
+        costs.add(conn, "sheet", paper, data["format"], data["count"], price, "open", data)
+        return set_sheets(cfg, conn, paper, data["format"], data["count"], by, add=True)
+    if kind == "roll_price":                       # the roll in use, entered before prices existed
+        rest = _row(conn, paper, ROLL)
+        old = costs.active_roll(conn, paper)
+        if old:
+            raise StockError("Diese Rolle hat schon einen Einkaufspreis")
+        if rest is None or rest["amount"] > data["mm"]:
+            raise StockError("Die Rolle war neu mindestens so lang wie ihr Rest")
+        lot_id = costs.add(conn, "roll", paper, "", data["mm"], price, "active", data, remaining=rest["amount"])
+        return f"Einkaufspreis der Rolle {cfg.papers[paper].name} eingetragen" + _adopted(costs.adopt(conn, lot_id))
+    if kind == "sheet_price":                      # sheets that were only counted so far
+        have = _row(conn, paper, data["format"])
+        open_ = costs.without_price(conn, paper, data["format"], have["amount"] if have else 0)
+        if not open_:
+            raise StockError("Diese Blätter haben alle schon einen Einkaufspreis")
+        lot_id = costs.add(conn, "sheet", paper, data["format"], data["count"], price, "open", data, remaining=min(open_, data["count"]))
+        return f"Einkaufspreis für {data['count']} Blatt {_format_name(cfg, data['format'])} eingetragen" + _adopted(costs.adopt(conn, lot_id))
+    if kind == "buy_roll":
+        ids = [costs.add(conn, "roll", paper, "", data["mm"], price, "spare", data) for _ in range(data["count"])]
+        text = f"{data['count']} Rolle(n) {cfg.papers[paper].name} zu {data['chf']:.2f} CHF eingetragen"
+        return text + " · " + _start(cfg, conn, ids[0], data["keep_old"], by) if data["start"] else text
+    row = costs.lot(conn, data["lot"])
+    if kind == "start_roll":
+        return _start(cfg, conn, row["id"], data["keep_old"], by)
+    if kind == "lot_price":
+        keep = {k: data.get(k, row[k]) for k in ("supplier", "note", "bought_on")}
+        mm = data.get("mm", row["amount"]) if row["kind"] == "roll" else row["amount"]
+        if row["kind"] != "ink":
+            costs.correct(conn, row, price, mm)
+        conn.execute("UPDATE purchases SET price_cents=?, supplier=?, note=?, bought_on=? WHERE id=?", (price, *keep.values(), row["id"]))
+        if (price, mm) == (row["price_cents"], row["amount"]):
+            return "Einkauf geändert"
+        have = _row(conn, row["paper_id"], row["format"])
+        was = lambda c, n: f"{c / 100:.2f} CHF" + (f" für {n / 1000:.2f} m" if row["kind"] == "roll" else "")  # noqa: E731
+        _log(conn, row["paper_id"], row["format"], 0, have["amount"] if have else 0,
+             f"Einkauf Nr. {row['id']} korrigiert: {was(row['price_cents'], row['amount'])} → {was(price, mm)}", by)
+        if row["kind"] != "ink":
+            return ("Einkauf geändert, auch für alles, was schon darauf gedruckt ist"
+                    + (". Bitte auch die Restlänge prüfen" if mm != row["amount"] and row["state"] == "active" else ""))
+        return "Einkauf geändert (schon Gedrucktes behält seine Kosten)"
+    if row["state"] in ("active", "used") or row["remaining"] < row["amount"]:     # lot_remove
+        raise StockError("Schon angebraucht: nur der Preis lässt sich noch ändern")
+    conn.execute("DELETE FROM purchases WHERE id=?", (row["id"],))
+    if row["kind"] == "sheet":
+        have = _row(conn, row["paper_id"], row["format"])
+        _set(conn, row["paper_id"], row["format"], max(0.0, (have["amount"] if have else 0) - row["amount"]), "Einkauf gelöscht", by)
+    return "Einkauf gelöscht"
+
+
+def _adopted(n: int) -> str:
+    return f", gilt auch für {n} schon gedruckte Bogen" if n else ""
+
+
+def _start(cfg: Config, conn: sqlite3.Connection, lot_id: int, keep_old: bool, by: str) -> str:
+    """Put a roll from the shelf into use."""
+    row = costs.lot(conn, lot_id)
+    if row["kind"] != "roll" or row["state"] != "spare":
+        raise StockError("Diese Rolle ist nicht im Vorrat")
+    _put_away(conn, row["paper_id"], keep_old)
+    conn.execute("UPDATE purchases SET state='active', opened_at=COALESCE(opened_at, ?) WHERE id=?", (db.now_iso(), lot_id))
+    _set(conn, row["paper_id"], ROLL, row["remaining"], "neue Rolle", by)
+    return f"Rolle {cfg.papers[row['paper_id']].name}: {row['remaining'] / 1000:.2f} m in Gebrauch"
 
 
 def set_sheets(cfg: Config, conn: sqlite3.Connection, paper: str, fmt: str, count, by: str = "",
@@ -96,6 +190,7 @@ def set_sheets(cfg: Config, conn: sqlite3.Connection, paper: str, fmt: str, coun
     if not 0 <= total <= MAX_SHEETS:
         raise StockError("So viele Blätter gibt es nicht")
     _set(conn, paper, fmt, total, "Blätter dazu" if add else "Blätter gezählt", by)
+    costs.sheets_left(conn, paper, fmt, total)
     log.info("Lager: %s %s jetzt %d Blätter", p.name, fmt, total)
     return f"{p.name} {_format_name(cfg, fmt)}: {total:g} Blätter"
 
@@ -151,6 +246,7 @@ def use_roll(conn: sqlite3.Connection, paper: str, mm: float, reason: str) -> No
     left = max(0.0, row["amount"] - mm)
     conn.execute("UPDATE stock SET amount=?, checked_mm=NULL, updated_at=? WHERE paper_id=? AND format=?",
                  (left, db.now_iso(), paper, ROLL))
+    costs.set_rest(conn, paper, left)
     _log(conn, paper, ROLL, -mm, left, reason, "")
 
 
@@ -159,6 +255,7 @@ def use_sheets(conn: sqlite3.Connection, paper: str, fmt: str, n: int, reason: s
     if row is None:
         return
     left = max(0.0, row["amount"] - n)
+    costs.take(conn, "sheet", paper, fmt, n)
     conn.execute("UPDATE stock SET amount=?, updated_at=? WHERE paper_id=? AND format=?",
                  (left, db.now_iso(), paper, fmt))
     _log(conn, paper, fmt, -n, left, reason, "")
@@ -244,7 +341,7 @@ def overview(cfg: Config, conn: sqlite3.Connection) -> dict:
         else:
             state = "ok"
         sheets = [{"format": fmt, "name": _format_name(cfg, fmt), "count": row["amount"],
-                   "updated_at": row["updated_at"]}
+                   "without_price": costs.without_price(conn, p.id, fmt, row["amount"]), "updated_at": row["updated_at"]}
                   for (pid, fmt), row in sorted(rows.items()) if pid == p.id and fmt != ROLL]
         papers.append({"paper": p.id, "name": p.name, "roll_width_mm": p.roll_width_mm, "has_roll": p.roll,
                        "roll": None if r is None else {"remaining_mm": r["amount"], "checked_mm": r["checked_mm"],
@@ -255,7 +352,7 @@ def overview(cfg: Config, conn: sqlite3.Connection) -> dict:
     history = [dict(r) for r in conn.execute("SELECT * FROM stock_log ORDER BY rowid DESC LIMIT 30")]
     return {"papers": papers, "reserve_mm": s.reserve_mm, "end_mm": s.end_mm, "required": s.required,
             "formats": [{"id": f.id, "name": f.name} for f in spec.formats] if spec else [],
-            "blocked": blocked(conn), "history": history, "at": db.now_iso()}
+            "costs": costs.overview(cfg, conn), "blocked": blocked(conn), "history": history, "at": db.now_iso()}
 
 
 def publish(cfg: Config, conn: sqlite3.Connection) -> None:
@@ -279,10 +376,14 @@ def published(cfg: Config) -> dict | None:
 def apply(cfg: Config, conn: sqlite3.Connection, data: dict) -> str:
     """One change: {kind: roll|sheets|remove, paper, mm, checked, new_roll, format, count, add, by}."""
     kind, paper, by = data.get("kind"), data.get("paper"), str(data.get("by") or "")
+    if kind in costs.KINDS:
+        return buy(cfg, conn, costs.check(cfg, data))
     if paper not in cfg.papers:
         raise StockError("Unbekanntes Papier")
     if kind == "roll":
-        return set_roll(cfg, conn, paper, data.get("mm"), by, bool(data.get("checked")), bool(data.get("new_roll")))
+        _need_price(data)
+        return set_roll(cfg, conn, paper, data.get("mm"), by, bool(data.get("checked")), bool(data.get("new_roll")),
+                        data.get("chf"), bool(data.get("keep_old")))
     if kind == "sheets":
         return set_sheets(cfg, conn, paper, str(data.get("format") or ""), data.get("count"), by, bool(data.get("add")))
     if kind == "sheet_counts":
@@ -293,12 +394,22 @@ def apply(cfg: Config, conn: sqlite3.Connection, data: dict) -> str:
     raise StockError("Unbekannte Änderung")
 
 
+def _need_price(data: dict) -> None:
+    if data.get("new_roll") and data.get("chf") in (None, ""):
+        raise StockError("Neue Rolle: bitte den Einkaufspreis angeben (CHF ohne MWST)")
+
+
 def request(cfg: Config, data: dict) -> dict:
     """The online admin asks the printer PC to change the stock (checked here, applied there)."""
     kind, paper = data.get("kind"), data.get("paper")
-    if paper not in cfg.papers:
+    if kind in costs.KINDS:
+        data = costs.check(cfg, data)
+    elif paper not in cfg.papers:
         raise StockError("Unbekanntes Papier")
-    if kind == "roll":
+    elif kind == "roll":
+        _need_price(data)
+        if data.get("new_roll"):
+            costs.cents(data["chf"])
         _amount(data.get("mm"), MAX_ROLL_MM, "Restlänge")
     elif kind == "sheets":
         _amount(data.get("count"), MAX_SHEETS, "Anzahl Blätter", whole=True, negative=bool(data.get("add")))
@@ -306,7 +417,7 @@ def request(cfg: Config, data: dict) -> dict:
         data = {**data, "counts": {fmt: {"count": n, "add": add} for fmt, n, add in _counts(data)}}
     elif kind != "remove":
         raise StockError("Unbekannte Änderung")
-    clean = {k: data.get(k) for k in ("kind", "paper", "mm", "checked", "new_roll", "format", "count", "add", "counts", "by")}
+    clean = {k: data.get(k) for k in ("kind", "paper", "mm", "checked", "new_roll", "format", "count", "add", "counts", "by", *costs.FIELDS) if k in data}
     clean["requested_at"] = db.now_iso()
     cfg.paths.control.mkdir(parents=True, exist_ok=True)
     name = f"{REQUEST_PREFIX}{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}{secrets.token_hex(2)}.json"

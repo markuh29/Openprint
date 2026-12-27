@@ -23,7 +23,8 @@ from PIL import Image
 
 from autoprint import colorpipe
 from autoprint import db as print_db
-from autoprint import intake, manual, stock
+from autoprint import intake, manual, quality, stock
+from autoprint import limits as print_limits
 from autoprint.config import ONLINE_PAPER_FIELDS, PAPER_ID, Config, read_online_papers, write_online_papers
 
 UPLOAD_ID = re.compile(r"^[a-f0-9]{16}$")
@@ -49,7 +50,39 @@ CREATE TABLE IF NOT EXISTS orders (
     ready_at        TEXT,                 -- cut, packed, ready for pickup (set by hand)
     picked_up_at    TEXT,
     pickup_date     TEXT,                 -- the customer's wish, YYYY-MM-DD
-    pickup_window   TEXT                  -- e.g. "14:00-18:00"
+    pickup_window   TEXT,                 -- e.g. "14:00-18:00"
+    user_id         INTEGER,              -- account (accounts.py); NULL = ordered without a login
+    discount_cents  INTEGER NOT NULL DEFAULT 0,   -- benefits of the role, already taken off total_cents
+    free_prints     INTEGER NOT NULL DEFAULT 0    -- how many prints of the monthly allowance were used
+);
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    email         TEXT NOT NULL UNIQUE,   -- lower case
+    name          TEXT NOT NULL,
+    password      TEXT,                   -- hash; NULL = invited, no password set yet
+    role          TEXT NOT NULL DEFAULT 'customer',   -- customer | community | admin
+    active        INTEGER NOT NULL DEFAULT 1,
+    address       TEXT,                   -- JSON: street, zip, city, country, phone
+    session       INTEGER NOT NULL DEFAULT 0,         -- counted up to end all logins
+    link_hash     TEXT,                   -- one-time link to set a password
+    link_until    REAL,
+    link_mailed   INTEGER NOT NULL DEFAULT 0,         -- sent by e-mail: using it confirms the address
+    email_confirmed_at TEXT,
+    created_at    TEXT NOT NULL,
+    last_login_at TEXT
+);
+CREATE TABLE IF NOT EXISTS mails (            -- outbox, see mailer.py
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    to_addr    TEXT NOT NULL,
+    subject    TEXT NOT NULL,
+    body       TEXT NOT NULL,             -- emptied once sent (may hold secret links)
+    status     TEXT NOT NULL,             -- waiting | sending | sent | failed | test (never sent)
+    tries      INTEGER NOT NULL DEFAULT 0,
+    next_try   REAL,
+    error      TEXT,
+    created_at TEXT NOT NULL,
+    sent_at    TEXT
 );
 CREATE TABLE IF NOT EXISTS order_lines (
     order_no    TEXT NOT NULL,
@@ -59,6 +92,14 @@ CREATE TABLE IF NOT EXISTS order_lines (
     copies      INTEGER NOT NULL,
     unit_cents  INTEGER NOT NULL,
     PRIMARY KEY (order_no, line_no)
+);
+CREATE TABLE IF NOT EXISTS other_money (      -- events and imports, see costs.py; kept when the event is deleted
+    order_id      TEXT PRIMARY KEY,       -- as in the printer database: manuell-<event>, lokal-<…>
+    name          TEXT NOT NULL,
+    hand_cents    INTEGER,                -- income entered by hand, with VAT; NULL = not entered
+    guest_cents   INTEGER,                -- paid by the guests of the event, with VAT; NULL = pay not decided
+    expense_cents INTEGER NOT NULL DEFAULT 0,   -- other expenses, without VAT
+    updated_at    TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS counters (
     name  TEXT PRIMARY KEY,
@@ -72,6 +113,11 @@ CREATE TABLE IF NOT EXISTS settings (
 MIGRATIONS = [
     ("orders", "pickup_date", "ALTER TABLE orders ADD COLUMN pickup_date TEXT"),
     ("orders", "pickup_window", "ALTER TABLE orders ADD COLUMN pickup_window TEXT"),
+    ("orders", "user_id", "ALTER TABLE orders ADD COLUMN user_id INTEGER"),
+    ("orders", "discount_cents", "ALTER TABLE orders ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0"),
+    ("orders", "free_prints", "ALTER TABLE orders ADD COLUMN free_prints INTEGER NOT NULL DEFAULT 0"),
+    ("users", "link_mailed", "ALTER TABLE users ADD COLUMN link_mailed INTEGER NOT NULL DEFAULT 0"),
+    ("users", "email_confirmed_at", "ALTER TABLE users ADD COLUMN email_confirmed_at TEXT"),
 ]
 
 STATUS_TEXT = {
@@ -95,15 +141,73 @@ def connect(cfg: Config) -> sqlite3.Connection:
     conn = sqlite3.connect(path, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.executescript(SCHEMA)
-    for table, column, sql in MIGRATIONS:
-        if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
-            conn.execute(sql)
+    key = print_db.file_key(path)
+    if key not in _prepared:                      # once per process, not on every request
+        conn.executescript(SCHEMA)
+        for table, column, sql in MIGRATIONS:
+            if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+                conn.execute(sql)
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='other_income'").fetchone():    # first version of other_money
+            conn.execute("INSERT OR IGNORE INTO other_money(order_id, name, hand_cents, updated_at)"
+                         " SELECT order_id, name, gross_cents, updated_at FROM other_income")
+            conn.execute("DROP TABLE other_income")
+        conn.execute("CREATE INDEX IF NOT EXISTS orders_user ON orders(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS orders_status ON orders(status)")
+        _prepared.add(key)
     return conn
+
+
+_prepared: set[tuple] = set()
 
 
 def shop_dir(cfg: Config) -> Path:
     return cfg.paths.db.parent / "shop"
+
+
+# ---------------------------------------------------------------- size ranges
+# A limit is two sizes, «from» and «to», instead of a list of allowed sizes. Stored as [short, long]
+# in mm; None = no limit on that side. A print may lie either way round.
+
+SIZE_TEXT = re.compile(r"^(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(?:cm)?$", re.IGNORECASE)
+A_SIZES = {"A6": (105, 148), "A5": (148, 210), "A4": (210, 297), "A3": (297, 420), "A2": (420, 594),
+           "A1": (594, 841), "A0": (841, 1189)}
+SIZE_SLACK_MM = 1.0
+
+
+def parse_size(value, label: str) -> list[float] | None:
+    """«30x40» (cm) or «A3» as typed in the admin; empty = no limit."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.upper() in A_SIZES:
+        return [float(v) for v in A_SIZES[text.upper()]]
+    m = SIZE_TEXT.match(text)
+    size = sorted(round(float(v.replace(",", ".")) * 10, 1) for v in m.groups()) if m else [0, 0]
+    if not 20 <= size[0] <= size[1] <= 20000:
+        raise ShopError(f"{label}: «{text}» ist keine Grösse wie 30x40 (in cm) oder A3")
+    return size
+
+
+def parse_range(low, high, label: str) -> tuple[list[float] | None, list[float] | None]:
+    lo, hi = parse_size(low, label), parse_size(high, label)
+    if lo and hi and not size_in_range(*lo, None, hi):
+        raise ShopError(f"{label}: Die kleinste Grösse muss in die grösste passen")
+    return lo, hi
+
+
+def size_in_range(w: float, h: float, low, high) -> bool:
+    """At least as large as low and not larger than high, on the short and on the long side."""
+    a, b = min(w, h), max(w, h)
+    return ((not low or (a >= low[0] - SIZE_SLACK_MM and b >= low[1] - SIZE_SLACK_MM))
+            and (not high or (a <= high[0] + SIZE_SLACK_MM and b <= high[1] + SIZE_SLACK_MM)))
+
+
+def range_text(low, high) -> str:
+    def cm(size) -> str:
+        return f"{size[0] / 10:g} × {size[1] / 10:g} cm"
+    if low and high:
+        return f"von {cm(low)} bis {cm(high)}"
+    return f"ab {cm(low)}" if low else f"bis {cm(high)}" if high else "in jeder Grösse"
 
 
 # ---------------------------------------------------------------- settings and prices
@@ -113,6 +217,7 @@ def _paper_overrides_path(cfg: Config) -> Path:
 
 
 def price_points(cfg: Config) -> list[dict]:
+    """The formats of [pricing] in config.toml: prices there are given for these."""
     out = []
     for f in cfg.raw.get("pricing", {}).get("price_points", []):
         a, b = (float(v) for v in str(f["size"]).lower().split("x"))
@@ -120,28 +225,97 @@ def price_points(cfg: Config) -> list[dict]:
     return sorted(out, key=lambda f: f["short"] * f["long"])
 
 
+def _price_list(points: list[dict], defaults: dict, saved) -> list[list[float]]:
+    """A paper's own prices [[short, long, CHF], …] by area: what the admin entered, else config.toml.
+    Saved before any size could have a price: {price point id: CHF}."""
+    if not isinstance(saved, list):
+        named = {**defaults, **(saved or {})}
+        saved = [[f["short"], f["long"], float(named[f["id"]])] for f in points if named.get(f["id"])]
+    return sorted(saved, key=lambda x: x[0] * x[1])
+
+
+def clean_prices(rows, name: str) -> list[list[float]]:
+    """Check prices from the admin page: [[width, height, CHF], …] in mm; rows without a price are left out."""
+    out: dict[tuple, float] = {}
+    if not isinstance(rows, list) or len(rows) > 60:
+        raise ShopError(f"{name}: ungültige Preisliste")
+    for row in rows:
+        try:
+            w, h, chf = row
+            if chf in (None, ""):
+                continue
+            a, b = sorted(round(float(v), 1) for v in (w, h))
+            chf = round(float(chf), 2)
+        except (TypeError, ValueError, OverflowError):
+            raise ShopError(f"{name}: Preis und Grösse müssen Zahlen sein") from None
+        size = f"{a / 10:g} × {b / 10:g} cm"
+        if not (20 <= a and b <= 20_000):
+            raise ShopError(f"{name}: Grösse {size} geht nicht")
+        if not 0.1 <= chf <= 10000:
+            raise ShopError(f"{name}: Preis für {size} zwischen 0.10 und 10000 CHF")
+        if (a, b) in out:
+            raise ShopError(f"{name}: {size} ist doppelt")
+        if any(abs(a * b - x * y) < 1 and chf != p for (x, y), p in out.items()):
+            raise ShopError(f"{name}: {size} hat gleich viel Fläche wie eine andere Grösse, aber einen anderen Preis")
+        out[(a, b)] = chf
+    return sorted(([a, b, p] for (a, b), p in out.items()), key=lambda x: x[0] * x[1])
+
+
+def set_prices(cfg: Config, paper_id: str, rows) -> None:
+    """The selling prices of one paper («Preise & Kosten»)."""
+    paper = next((p for p in shop_papers(cfg) if p["id"] == paper_id), None)
+    if paper is None:
+        raise ShopError("Unbekanntes Papier")
+    prices = clean_prices(rows, paper["name"])
+    if not prices and paper["use"] == "shop":
+        raise ShopError(f"{paper['name']} ist im Shop: mindestens ein Preis muss bleiben")
+    path = _paper_overrides_path(cfg)
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    saved.setdefault(paper_id, {})["prices"] = prices
+    _write_papers(cfg, saved)
+
+
+def _write_papers(cfg: Config, data: dict) -> None:
+    path = _paper_overrides_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+    cfg._shop_papers = None
+
+
 def shop_papers(cfg: Config) -> list[dict]:
     """Every paper from papers.toml with its shop settings. The admin's choices (papers.json)
-    override config.toml; ICC profile, roll width and printer queue stay in papers.toml."""
+    override config.toml; ICC profile, roll width and printer queue stay in papers.toml.
+    A config is loaded per request, so the list is kept on it (treat it as read-only)."""
+    path = _paper_overrides_path(cfg)
+    stamp = path.stat().st_mtime_ns if path.is_file() else None
+    kept = getattr(cfg, "_shop_papers", None)
+    if kept is None or kept[0] != stamp:
+        kept = cfg._shop_papers = (stamp, _shop_papers(cfg))
+    return kept[1]
+
+
+def _shop_papers(cfg: Config) -> list[dict]:
     defaults = cfg.raw.get("pricing", {}).get("prices", {})
     path = _paper_overrides_path(cfg)
     saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     points = price_points(cfg)
-    fmt_ids = [f["id"] for f in points]
     sizes = settings(cfg, with_prices=False)["sizes"]
     step = float(cfg.raw.get("pricing", {}).get("round_to_chf", 0.5))
     out = []
     for paper in cfg.papers.values():
         o = saved.get(paper.id, {})
-        prices = {**{k: float(v) for k, v in defaults.get(paper.id, {}).items()}, **o.get("prices", {})}
-        complete = all(prices.get(f) for f in fmt_ids)
+        prices = _price_list(points, defaults.get(paper.id, {}), o.get("prices"))
         use = paper_use(paper, o, paper.id in defaults)
         out.append({"id": paper.id, "name": o.get("name") or paper.name,
                     "description": o.get("description", paper.description),
-                    "prices": {f: prices.get(f) for f in fmt_ids},
+                    "prices": prices,
                     "use": use,
-                    "active": use == "shop" and complete,
-                    "sale_cents": [price_cents(points, prices, w, h, step) for w, h in sizes] if complete else None,
+                    "active": use == "shop" and bool(prices),
+                    "min_size": o.get("min_size"), "max_size": o.get("max_size"),   # sold in the shop
+                    "sale_cents": [gross_cents(cfg, price_cents(prices, w, h, step)) for w, h in sizes] if prices else None,
+                    "largest": print_limits.largest(cfg, paper.id), "physical": print_limits.physical(cfg, paper.id),
                     "roll_width_mm": paper.roll_width_mm, "roll": paper.roll, "source": paper.source,
                     "intent": paper.intent,
                     "queues": {k: getattr(paper, k) for k in QUEUE_FIELDS},
@@ -203,7 +377,8 @@ def set_shop_papers(cfg: Config, data: list) -> list[dict]:
     if not isinstance(data, list):
         raise ShopError("Ungültige Papierliste")
     known = {p.id: p for p in cfg.papers.values()}
-    fmts = price_points(cfg)
+    sizes = settings(cfg, with_prices=False)["sizes"]
+    before = {p["id"]: p for p in shop_papers(cfg)}
     clean = {}
     for d in data:
         pid = d.get("id") if isinstance(d, dict) else None
@@ -211,27 +386,31 @@ def set_shop_papers(cfg: Config, data: list) -> list[dict]:
             raise ShopError(f"Unbekanntes Papier «{pid}». Neue Papiere unten mit «Papier hinzufügen» anlegen.")
         name = str(d.get("name") or "").strip()[:80] or known[pid].name
         use = d.get("use") if d.get("use") in USES else ("shop" if d.get("active") else "off")
-        prices = {}
-        for f in fmts:
-            raw = (d.get("prices") or {}).get(f["id"])
-            if raw in (None, "") and use != "shop":
-                continue
-            try:
-                chf = round(float(raw), 2)
-            except (TypeError, ValueError):
-                raise ShopError(f"{name}: Preis für {f['name']} fehlt") from None
-            if not 0.1 <= chf <= 10000:
-                raise ShopError(f"{name}: Preis für {f['name']} zwischen 0.10 und 10000 CHF")
-            prices[f["id"]] = chf
+        prices = clean_prices(d["prices"], name) if "prices" in d else before[pid]["prices"]
+        if use == "shop" and not prices:
+            raise ShopError(f"{name}: noch keine Preise. Unter «Preise & Kosten» eintragen, dann in den Shop nehmen")
+        lo, hi = before[pid]["min_size"], before[pid]["max_size"]
+        if "min_size" in d or "max_size" in d:
+            lo, hi = parse_range(d.get("min_size"), d.get("max_size"), name)
+        if use == "shop" and not any(size_in_range(a, b, lo, hi) for a, b in sizes):
+            raise ShopError(f"{name}: {range_text(lo, hi)} gibt es keine Grösse im Shop")
         clean[pid] = {"use": use, "active": use == "shop", "name": name, "prices": prices,
+                      "min_size": lo, "max_size": hi,
                       "description": str(d.get("description") or "").strip()[:300]}
+    try:                                            # «Obergrenze»: for every interface, see limits.py
+        tops = {d["id"]: print_limits.clean(d["largest"]) for d in data if "largest" in d}
+    except ValueError as exc:
+        raise ShopError(str(exc)) from None
+    for pid, top in tops.items():                   # the slider at its end = no limit
+        if top and all(t >= p - 1 for t, p in zip(top, print_limits.physical(cfg, pid))):
+            tops[pid] = None
     if not any(p["active"] for p in clean.values()):
         raise ShopError("Mindestens ein Papier muss im Shop angeboten werden")
-    path = _paper_overrides_path(cfg)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(clean, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    path = _paper_overrides_path(cfg)               # papers of another printer keep their settings
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    _write_papers(cfg, {**{pid: o for pid, o in saved.items() if pid not in known}, **clean})
+    print_limits.write(cfg, tops)
+    cfg._shop_papers = None                         # the limits are in it as well
     return shop_papers(cfg)
 
 
@@ -300,9 +479,7 @@ def settings(cfg: Config, with_prices: bool = True) -> dict:
     return {
         "name": s.get("name", "Fotokommission"),
         "sizes": sizes,
-        "price_points": price_points(cfg),
         "borders_mm": s.get("borders_mm", [0, 10, 20]),
-        "warn_dpi": s.get("warn_dpi", 200),
         "countries": s.get("countries", ["CH", "LI"]),
         "pickup_info": s.get("pickup_info", ""),
         "currency": p.get("currency", "CHF"),
@@ -313,9 +490,24 @@ def settings(cfg: Config, with_prices: bool = True) -> dict:
     }
 
 
-def price_cents(points: list[dict], prices: dict, w_mm: float, h_mm: float, step: float) -> int:
-    """Price by area on a straight line between the two nearest price points."""
-    pts = [(f["short"] * f["long"], float(prices[f["id"]])) for f in points]
+def gross_cents(cfg: Config, net: float) -> int:
+    """What the customer pays: the entered price plus VAT, rounded to 5 rappen. The only place where
+    VAT is added; everything after it (cart, orders, mails) works with prices including VAT."""
+    p = cfg.raw.get("pricing", {})
+    vat = float(p.get("vat_percent", 0))
+    if not vat or p.get("prices_include_vat", False):
+        return round(net)
+    return math.floor(net * (100 + vat) / 100 / 5 + 0.5 + 1e-9) * 5
+
+
+def price_cents(prices: list, w_mm: float, h_mm: float, step: float) -> int:
+    """The price as entered (without VAT, see gross_cents). A size with its own price costs exactly that; any other by its area, on a straight line
+    between the two nearest prices, rounded to step."""
+    a, b = sorted((w_mm, h_mm))
+    for x, y, chf in prices:
+        if abs(a - x) < 0.5 and abs(b - y) < 0.5:
+            return round(chf * 100)
+    pts = [(x * y, chf) for x, y, chf in prices]
     area = w_mm * h_mm
     if area <= pts[0][0]:
         chf = pts[0][1]                               # minimum: the smallest price point
@@ -332,15 +524,13 @@ def unit_cents(cfg: Config, paper_id: str, w_mm: float, h_mm: float) -> int:
     s = settings(cfg)
     if paper_id not in s["prices"]:
         raise ShopError("Dieses Papier ist zurzeit nicht erhältlich")
-    if not s["price_points"]:
-        raise ShopError("Keine Preispunkte eingerichtet")
-    return price_cents(s["price_points"], s["prices"][paper_id], w_mm, h_mm, s["round_to_chf"])
+    return gross_cents(cfg, price_cents(s["prices"][paper_id], w_mm, h_mm, s["round_to_chf"]))
 
 
 def shipping_options(cfg: Config, subtotal_cents: int) -> list[dict]:
     out = []
     for m in settings(cfg)["shipping"]:
-        cents = round(float(m.get("chf", 0)) * 100)
+        cents = gross_cents(cfg, float(m.get("chf", 0)) * 100)
         free_from = round(float(m.get("free_from_chf", 0)) * 100)
         if free_from and subtotal_cents >= free_from:
             cents = 0
@@ -399,6 +589,13 @@ def check_line(cfg: Config, line: dict, overview: dict | None = None) -> dict:
         raise ShopError("Grösse, Rand oder Anzahl fehlt") from None
     if not (w > 0 and h > 0 and 1 <= copies <= 100):
         raise ShopError("Ungültige Grösse oder Anzahl")
+    limits = next(x for x in shop_papers(cfg) if x["id"] == paper)
+    if not size_in_range(w, h, limits["min_size"], limits["max_size"]):
+        raise ShopError(f"{limits['name']} gibt es nur {range_text(limits['min_size'], limits['max_size'])}")
+    if too_big := print_limits.problem(cfg, paper, w, h):
+        raise ShopError(too_big)
+    if min(w, h) < print_limits.MIN_MM:
+        raise ShopError(f"Mindestens {print_limits.MIN_MM / 10:g} cm an der kurzen Seite")
     p = cfg.paper(paper)
     if not p.roll:                                  # single sheets: a sheet that holds it must be in stock
         if not manual.sheet_size_ok(cfg, w, h):
@@ -433,32 +630,56 @@ def check_line(cfg: Config, line: dict, overview: dict | None = None) -> dict:
     src_w, src_h = (px_w * crop["w"], px_h * crop["h"]) if crop else (px_w, px_h)
     dpi_w, dpi_h = src_w / (inner_w / 25.4), src_h / (inner_h / 25.4)
     dpi = min(dpi_w, dpi_h) if fit == "fill" else max(dpi_w, dpi_h)
-    if dpi < cfg.layout.min_effective_dpi:
-        raise ShopError(f"Auflösung zu gering ({int(dpi)} dpi, mindestens {cfg.layout.min_effective_dpi})")
+    least = quality.min_dpi(cfg, w, h)
+    if dpi < least:
+        raise ShopError(f"Auflösung zu gering ({int(dpi)} dpi, bei dieser Grösse mindestens {least})")
 
     return {"upload_id": line["upload_id"], "paper": paper, "width_mm": w, "height_mm": h,
             "border_mm": border, "fit": fit, "crop": crop, "copies": copies, "dpi": round(dpi),
+            "quality": quality.judge(cfg, dpi, w, h),
             "filename": meta.get("filename", "")}
 
 
-def quote(cfg: Config, lines: list, shipping_id: str | None = None) -> dict:
-    out, subtotal, ok = [], 0, True
+def _discount(benefit: dict | None, units: list[int], sizes: list[tuple] | None = None) -> tuple[int, int]:
+    """(cents off, free prints used) for these unit prices and print sizes (mm). The free prints go to the most expensive
+    prints they may be used for; the percentage applies to the rest. The price after the discount is
+    rounded to 5 cents, in the customer's favour."""
+    if not benefit or not units:
+        return 0, 0
+    cap = round(benefit["free_max_chf"] * 100)
+    low, high = benefit.get("free_min_size"), benefit.get("free_max_size")
+    free = sorted((u for n, u in enumerate(units) if (not cap or u <= cap)
+                   and (sizes is None or size_in_range(*sizes[n], low, high))), reverse=True)[:benefit["free_left"]]
+    rest = sum(units) - sum(free)
+    percent = benefit["discount_percent"]
+    pay = math.floor(rest * (100 - percent) / 100 / 5 + 1e-9) * 5 if percent else rest
+    return sum(units) - pay, len(free)
+
+
+def quote(cfg: Config, lines: list, shipping_id: str | None = None, benefit: dict | None = None) -> dict:
+    """Price a cart. benefit: what the logged-in person gets (accounts.benefit_for)."""
+    out, units, sizes, subtotal, ok = [], [], [], 0, True
     for line in lines if isinstance(lines, list) else []:
         try:
             item = check_line(cfg, line)
             unit = unit_cents(cfg, item["paper"], item["width_mm"], item["height_mm"])
-            out.append({"ok": True, "unit_cents": unit, "total_cents": unit * item["copies"], "dpi": item["dpi"]})
+            out.append({"ok": True, "unit_cents": unit, "total_cents": unit * item["copies"], "dpi": item["dpi"],
+                        "quality": item["quality"]})
             subtotal += unit * item["copies"]
+            units += [unit] * item["copies"]
+            sizes += [(item["width_mm"], item["height_mm"])] * item["copies"]
         except ShopError as exc:
             ok = False
             out.append({"ok": False, "error": str(exc)})
     options = shipping_options(cfg, subtotal)
     chosen = next((o for o in options if o["id"] == shipping_id), options[0] if options else None)
     shipping = chosen["cents"] if chosen and out else 0
-    total = subtotal + shipping
+    discount, free = _discount(benefit, units, sizes)
+    total = subtotal - discount + shipping
     rate = settings(cfg)["vat_percent"]
     return {"lines": out, "ok": ok and bool(out), "subtotal_cents": subtotal, "shipping": options,
             "shipping_id": chosen["id"] if chosen else None, "shipping_cents": shipping,
+            "discount_cents": discount, "free_prints": free, "benefit": benefit["name"] if benefit else None,
             "total_cents": total, "vat_percent": rate,
             "vat_cents": round(total * rate / (100 + rate)) if rate else 0,
             "currency": settings(cfg)["currency"]}
@@ -581,6 +802,9 @@ def set_order_pickup(cfg: Config, conn: sqlite3.Connection, order_no: str, picku
         when = (None, None)
     conn.execute("UPDATE orders SET pickup_date=?, pickup_window=? WHERE order_no=?", (*when, order_no))
     _update_due(cfg, conn, order_no, when[0])
+    if order["status"] in ("paid", "ready") and when != (order["pickup_date"], order["pickup_window"]):
+        from . import mailer
+        mailer.order(cfg, conn, "moved", order_no)
     return {"pickup_date": when[0], "pickup_window": when[1]}
 
 
@@ -632,7 +856,7 @@ def _next_order_no(conn: sqlite3.Connection) -> str:
 
 
 def create_order(cfg: Config, conn: sqlite3.Connection, lines: list, customer: dict,
-                 shipping_id: str, payment: str, pickup: dict | None = None) -> dict:
+                 shipping_id: str, payment: str, pickup: dict | None = None, user: sqlite3.Row | None = None) -> dict:
     if not isinstance(lines, list) or not lines:
         raise ShopError("Der Warenkorb ist leer")
     if len(lines) > 50:
@@ -647,17 +871,30 @@ def create_order(cfg: Config, conn: sqlite3.Connection, lines: list, customer: d
         raise ShopError("Unbekannte Liefer- oder Abholart")
     items = [check_line(cfg, line) for line in lines]
 
+    from . import accounts
     token = secrets.token_urlsafe(16)
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if user is not None:
+            # An abandoned payment must not keep the month's free prints: this order replaces it.
+            conn.execute("UPDATE orders SET status='cancelled' WHERE user_id=? AND status='pending_payment'"
+                         " AND free_prints>0", (user["id"],))
+            # inside the transaction, so two orders at once cannot use the same free prints
+            q = quote(cfg, lines, shipping_id, accounts.benefit_for(cfg, conn, user))
+            if not q["ok"]:
+                raise ShopError("Der Warenkorb hat sich geändert, bitte nochmals prüfen")
+        if q["total_cents"] == 0:
+            payment = "free"
         order_no = _next_order_no(conn)
         conn.execute(
             "INSERT INTO orders(order_no, token, status, email, customer, shipping_id, subtotal_cents,"
-            " shipping_cents, total_cents, vat_cents, payment, created_at, pickup_date, pickup_window)"
-            " VALUES(?,?,'pending_payment',?,?,?,?,?,?,?,?,?,?,?)",
+            " shipping_cents, total_cents, vat_cents, payment, created_at, pickup_date, pickup_window,"
+            " user_id, discount_cents, free_prints)"
+            " VALUES(?,?,'pending_payment',?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (order_no, token, customer["email"], json.dumps(customer, ensure_ascii=False), shipping_id,
              q["subtotal_cents"], q["shipping_cents"], q["total_cents"], q["vat_cents"], payment,
-             print_db.now_iso(), pickup_date, pickup_window))
+             print_db.now_iso(), pickup_date, pickup_window, user["id"] if user is not None else None,
+             q["discount_cents"], q["free_prints"]))
         for n, (item, priced) in enumerate(zip(items, q["lines"]), start=1):
             stored = {k: item[k] for k in ("paper", "width_mm", "height_mm", "border_mm", "fit", "crop", "filename")}
             conn.execute("INSERT INTO order_lines(order_no, line_no, upload_id, item, copies, unit_cents)"
@@ -676,7 +913,9 @@ def create_order(cfg: Config, conn: sqlite3.Connection, lines: list, customer: d
         src = cfg.paths.uploads / item["upload_id"]
         shutil.copy2(src / f"original{meta['ext']}", folder / f"{n}{meta['ext']}")
         make_thumb(src / "preview.jpg", item, folder / f"{n}_thumb.jpg")
-    return {"order_no": order_no, "token": token, "total_cents": q["total_cents"]}
+    if payment == "free":                            # nothing to pay: straight into production
+        pay(cfg, conn, order_no, True)
+    return {"order_no": order_no, "token": token, "total_cents": q["total_cents"], "paid": payment == "free"}
 
 
 def make_thumb(preview: Path, item: dict, dest: Path) -> None:
@@ -720,9 +959,11 @@ def pay(cfg: Config, conn: sqlite3.Connection, order_no: str, success: bool) -> 
     order = get_order(conn, order_no)
     if order["status"] != "pending_payment":
         return  # already handled (double click, webhook retry)
-    conn.execute("UPDATE orders SET status=?, paid_at=? WHERE order_no=? AND status='pending_payment'",
-                 ("paid" if success else "cancelled", print_db.now_iso() if success else None, order_no))
-    if success:
+    cur = conn.execute("UPDATE orders SET status=?, paid_at=? WHERE order_no=? AND status='pending_payment'",
+                       ("paid" if success else "cancelled", print_db.now_iso() if success else None, order_no))
+    if success and cur.rowcount:
+        from . import mailer
+        mailer.order(cfg, conn, "order", order_no)
         hand_over(cfg, conn, order_no)
 
 
@@ -778,9 +1019,12 @@ def _line_status(cfg: Config, pconn: sqlite3.Connection, item_id: str, copies: i
     return "queued", "Wartet auf den nächsten Druck"
 
 
-def order_view(cfg: Config, conn: sqlite3.Connection, order: sqlite3.Row) -> dict:
-    """What the customer may see about an order."""
-    pconn = print_db.connect(cfg.paths.db)
+def order_view(cfg: Config, conn: sqlite3.Connection, order: sqlite3.Row,
+               pconn: sqlite3.Connection | None = None) -> dict:
+    """What the customer may see about an order. pconn: the print database, if already open."""
+    own = pconn is None
+    pconn = pconn or print_db.connect(cfg.paths.db)
+    s = settings(cfg)
     try:
         lines = []
         for line in conn.execute("SELECT * FROM order_lines WHERE order_no=? ORDER BY line_no", (order["order_no"],)):
@@ -796,19 +1040,22 @@ def order_view(cfg: Config, conn: sqlite3.Connection, order: sqlite3.Row) -> dic
                           "thumb": f"/shop-thumbs/{order['order_no']}/{order['token']}/{line['line_no']}.jpg",
                           "state": state, "state_text": text})
     finally:
-        pconn.close()
+        if own:
+            pconn.close()
     customer = json.loads(order["customer"])
     return {"order_no": order["order_no"], "token": order["token"], "status": order["status"],
             "status_text": STATUS_TEXT.get(order["status"], order["status"]),
             "created_at": order["created_at"], "paid_at": order["paid_at"], "ready_at": order["ready_at"],
-            "picked_up_at": order["picked_up_at"], "pickup_info": settings(cfg)["pickup_info"],
+            "picked_up_at": order["picked_up_at"], "pickup_info": s["pickup_info"],
             "pickup_date": order["pickup_date"], "pickup_window": order["pickup_window"],
             "customer": customer, "shipping_id": order["shipping_id"],
-            "shipping_name": next((s["name"] for s in settings(cfg)["shipping"] if s["id"] == order["shipping_id"]),
+            "shipping_name": next((x["name"] for x in s["shipping"] if x["id"] == order["shipping_id"]),
                                   order["shipping_id"]),
             "subtotal_cents": order["subtotal_cents"], "shipping_cents": order["shipping_cents"],
             "total_cents": order["total_cents"], "vat_cents": order["vat_cents"],
-            "vat_percent": settings(cfg)["vat_percent"], "currency": settings(cfg)["currency"],
+            "discount_cents": order["discount_cents"], "free_prints": order["free_prints"],
+            "has_account": order["user_id"] is not None,
+            "vat_percent": s["vat_percent"], "currency": s["currency"],
             "payment": order["payment"], "lines": lines}
 
 
@@ -829,10 +1076,19 @@ def thumb_path(cfg: Config, conn: sqlite3.Connection, order_no: str, token: str,
 DONE = ("picked_up", "cancelled")       # finished orders: tab «Abgeschlossen», not «Bestellungen & Druck»
 
 
-def _admin_row(cfg: Config, conn: sqlite3.Connection, o) -> dict:
-    view = order_view(cfg, conn, o)
+def _admin_rows(cfg: Config, conn: sqlite3.Connection, rows: list) -> list[dict]:
+    roles = {u["id"]: u["role"] for u in conn.execute("SELECT id, role FROM users WHERE role<>'customer'")}
+    pconn = print_db.connect(cfg.paths.db)
+    try:
+        return [{**_admin_row(cfg, conn, o, pconn), "role": roles.get(o["user_id"])} for o in rows]
+    finally:
+        pconn.close()
+
+
+def _admin_row(cfg: Config, conn: sqlite3.Connection, o, pconn: sqlite3.Connection) -> dict:
+    view = order_view(cfg, conn, o, pconn)
     return ({k: view[k] for k in ("order_no", "token", "status", "status_text", "created_at", "paid_at", "ready_at",
-                                  "picked_up_at", "total_cents", "lines", "pickup_date", "pickup_window")}
+                                  "picked_up_at", "total_cents", "discount_cents", "lines", "pickup_date", "pickup_window")}
             | {"name": view["customer"]["name"], "email": view["customer"]["email"],
                "phone": view["customer"].get("phone", ""),
                "city": f"{view['customer']['zip']} {view['customer']['city']}"})
@@ -841,8 +1097,8 @@ def _admin_row(cfg: Config, conn: sqlite3.Connection, o) -> dict:
 def admin_orders(cfg: Config, conn: sqlite3.Connection) -> list[dict]:
     """Orders still to do (not picked up or cancelled), newest first."""
     rows = conn.execute(f"SELECT * FROM orders WHERE status NOT IN ({','.join('?' * len(DONE))})"
-                        " ORDER BY created_at DESC LIMIT 300", DONE)
-    return [_admin_row(cfg, conn, o) for o in rows]
+                        " ORDER BY created_at DESC LIMIT 300", DONE).fetchall()
+    return _admin_rows(cfg, conn, rows)
 
 
 def _local_month(iso: str | None) -> str:
@@ -867,7 +1123,7 @@ def done_orders(cfg: Config, conn: sqlite3.Connection, month: str = "", query: s
                 continue
         hits.append(o)
     offset, limit = max(0, int(offset)), max(1, min(int(limit), 200))
-    return {"orders": [_admin_row(cfg, conn, o) for o in hits[offset:offset + limit]], "total": len(hits),
+    return {"orders": _admin_rows(cfg, conn, hits[offset:offset + limit]), "total": len(hits),
             "offset": offset, "limit": limit, "months": months,
             "total_cents": sum(o["total_cents"] for o in hits if o["status"] == "picked_up")}
 
@@ -876,11 +1132,14 @@ def active_order_numbers(conn: sqlite3.Connection) -> list[str]:
     return [r[0] for r in conn.execute(f"SELECT order_no FROM orders WHERE status NOT IN ({','.join('?' * len(DONE))})", DONE)]
 
 
-def advance(conn: sqlite3.Connection, order_no: str, to: str) -> None:
+def advance(cfg: Config, conn: sqlite3.Connection, order_no: str, to: str) -> None:
     """Admin steps: paid -> ready (cut and packed) -> picked_up."""
     order = get_order(conn, order_no)
     if NEXT_STATUS.get(order["status"]) != to:
         raise ShopError(f"Von «{STATUS_TEXT.get(order['status'], order['status'])}» geht es nicht zu «{STATUS_TEXT.get(to, to)}»")
     column = {"ready": "ready_at", "picked_up": "picked_up_at"}[to]
-    conn.execute(f"UPDATE orders SET status=?, {column}=? WHERE order_no=? AND status=?",
-                 (to, print_db.now_iso(), order_no, order["status"]))
+    cur = conn.execute(f"UPDATE orders SET status=?, {column}=? WHERE order_no=? AND status=?",
+                       (to, print_db.now_iso(), order_no, order["status"]))
+    if to == "ready" and cur.rowcount:
+        from . import mailer
+        mailer.order(cfg, conn, "ready", order_no)

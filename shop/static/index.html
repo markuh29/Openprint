@@ -16,6 +16,7 @@
     <a href="#/preise">Papiere &amp; Preise</a>
     <a href="#/verfolgen">Bestellung verfolgen</a>
   </nav>
+  <a class="account-btn" href="#/konto" id="accountBtn">Anmelden</a>
   <a class="cart-btn" href="#/warenkorb" aria-label="Warenkorb">
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 4h2l2.4 11.2a2 2 0 0 0 2 1.6h7.7a2 2 0 0 0 2-1.5L21 8H6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10" cy="20" r="1.4" fill="currentColor"/><circle cx="17" cy="20" r="1.4" fill="currentColor"/></svg>
     Warenkorb <span class="badge" id="cartCount">0</span>
@@ -39,7 +40,7 @@
     </div>
 
     <div class="steps">
-      <div><span>1</span><h3>Hochladen</h3><p>JPEG, TIFF oder PNG. Wir prüfen sofort, ob die Auflösung für die Grösse reicht.</p></div>
+      <div><span>1</span><h3>Hochladen</h3><p><span data-formats>JPEG, TIFF oder PNG</span>. Wir prüfen sofort, ob die Auflösung für die Grösse reicht.</p></div>
       <div><span>2</span><h3>Gestalten</h3><p>Papier, Format und weissen Rand wählen, Ausschnitt verschieben und zoomen.</p></div>
       <div><span>3</span><h3>Abholen</h3><p id="stepDelivery">Wir drucken gesammelt, schneiden und verpacken deinen Druck. Sobald er bereit ist, holst du ihn ab.</p></div>
     </div>
@@ -54,7 +55,7 @@
     <h2 class="section-title">Häufige Fragen</h2>
     <div class="faq">
       <details><summary>Wie lange dauert es?</summary><p id="faqTime"></p></details>
-      <details><summary>Welche Dateien eignen sich?</summary><p>JPEG, TIFF oder PNG, am besten in voller Auflösung mit eingebettetem Farbprofil (sRGB, Adobe RGB oder ProPhoto). Ohne Profil gehen wir von sRGB aus. Die Vorschau zeigt dir sofort, ob die Auflösung für die gewählte Grösse reicht.</p></details>
+      <details><summary>Welche Dateien eignen sich?</summary><p><span data-formats>JPEG, TIFF oder PNG</span>, am besten in voller Auflösung mit eingebettetem Farbprofil (sRGB, Adobe RGB, Display P3 oder ProPhoto). Adobe RGB direkt aus der Kamera erkennen wir auch ohne Profil; sonst gehen wir ohne Profil von sRGB aus. CMYK geht nur mit eingebettetem Profil. Die Vorschau zeigt dir sofort, ob die Auflösung für die gewählte Grösse reicht. Grosse Drucke schaut man aus mehr Abstand an, darum genügt dort weniger; was aus der Nähe weich wirkt, ist als «nicht optimal» markiert.</p></details>
       <details><summary>Was bedeutet «weisser Rand»?</summary><p>Das Bild sitzt innerhalb des Druckformats mit einem weissen Papierrand rundherum, zum Beispiel für einen Rahmen ohne Passepartout. Das Format bleibt gleich, das Bild wird entsprechend kleiner.</p></details>
       <details><summary>Wird mein Bild beschnitten?</summary><p>Bei «Zuschneiden» füllt das Bild das Format und du wählst den Ausschnitt selbst. Bei «Ganzes Bild» wird nichts abgeschnitten; passt das Seitenverhältnis nicht, bleibt dort weisses Papier.</p></details>
     </div>
@@ -67,9 +68,9 @@
       <a href="#/warenkorb" class="muted" id="designBack" hidden>Zurück zum Warenkorb</a>
     </div>
     <div id="drop" class="drop">
-      <input id="file" type="file" accept=".jpg,.jpeg,.tif,.tiff,.png" hidden>
+      <input id="file" type="file" hidden>
       <p id="dropText"><strong>Bild hierher ziehen</strong> oder <button type="button" class="link" data-pick>Datei wählen</button></p>
-      <p class="muted small">JPEG, TIFF oder PNG, bis 500 MB</p>
+      <p class="muted small"><span data-formats>JPEG, TIFF oder PNG</span>, bis 500 MB</p>
     </div>
 
     <div id="editor" class="editor" hidden>
@@ -107,6 +108,11 @@
           <div><span>Format</span><strong id="factSize">–</strong></div>
           <div><span>Bildfläche</span><strong id="factArea">–</strong></div>
           <div><span>Druckqualität</span><strong id="factDpi">–</strong></div>
+          <label class="distance"><span>Betrachtet aus</span><select id="distanceSel">
+            <option value="0">üblich</option><option value="40">40 cm (in der Hand)</option>
+            <option value="60">60 cm</option><option value="100">1 m</option><option value="150">1.5 m</option>
+            <option value="200">2 m</option><option value="300">3 m</option></select></label>
+          <p id="dpiNote" class="q-ok small" role="status" hidden></p>
         </div>
         <p id="warn" class="warn" hidden></p>
 
@@ -148,6 +154,8 @@
     <div class="page-head"><h1>Kasse</h1><a href="#/warenkorb" class="muted">Zurück zum Warenkorb</a></div>
     <form id="checkoutForm" class="two-col" novalidate>
       <div class="form">
+        <p class="info-box" id="loginHint">Mit einem Konto siehst du alle deine Bestellungen, und Community-Mitglieder erhalten ihre Vorteile.
+          <a href="#/konto">Anmelden oder Konto erstellen</a>. Bestellen geht auch ohne.</p>
         <h2>Kontakt</h2>
         <label class="field">E-Mail <input name="email" type="email" autocomplete="email" required></label>
         <label class="field">Telefon (optional) <input name="phone" type="tel" autocomplete="tel"></label>
@@ -172,7 +180,8 @@
         </div>
 
         <h2>Zahlung</h2>
-        <div class="radios">
+        <p class="info-box" id="nothingToPay" hidden>Nichts zu bezahlen: Deine Vorteile decken diese Bestellung.</p>
+        <div class="radios" id="payMethods">
           <label class="radio on"><input type="radio" name="payment" value="test" checked> Testzahlung <span class="muted">(Prototyp, kein Geld)</span></label>
           <label class="radio disabled"><input type="radio" disabled> Karte, TWINT, Apple Pay via Stripe <span class="muted">(folgt)</span></label>
         </div>
@@ -221,6 +230,85 @@
     <div id="trackBox"></div>
   </section>
 
+  <!-- ============ ACCOUNT ============ -->
+  <section class="view" data-view="account">
+    <div id="accountGuest" class="account-forms" hidden>
+      <form id="loginForm" class="panel">
+        <h2>Anmelden</h2>
+        <label class="field">E-Mail <input name="email" type="email" autocomplete="username" required></label>
+        <label class="field">Passwort <input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="btn primary block">Anmelden</button>
+        <p class="warn" data-msg role="alert" hidden></p>
+        <p class="small"><button type="button" class="link" id="forgotOpen">Passwort vergessen?</button></p>
+      </form>
+      <form id="forgotForm" class="panel" hidden>
+        <h2>Passwort vergessen</h2>
+        <p class="muted small">Wir schicken dir einen Link, mit dem du ein neues setzt.</p>
+        <label class="field">E-Mail <input name="email" type="email" autocomplete="username" required></label>
+        <button class="btn primary block">Link schicken</button>
+        <p class="warn" data-msg role="alert" hidden></p>
+        <p class="info-box" id="forgotDone" role="status" hidden></p>
+        <p class="small"><button type="button" class="link" id="forgotBack">Zurück zum Anmelden</button></p>
+      </form>
+      <form id="registerForm" class="panel">
+        <h2>Konto erstellen</h2>
+        <label class="field">Name <input name="name" autocomplete="name" maxlength="80" required></label>
+        <label class="field">E-Mail <input name="email" type="email" autocomplete="username" required></label>
+        <label class="field">Passwort (mind. 8 Zeichen) <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+        <button class="btn ghost block">Konto erstellen</button>
+        <p class="warn" data-msg role="alert" hidden></p>
+      </form>
+    </div>
+    <div id="accountUser" hidden>
+      <div class="page-head"><h1 id="accountTitle"></h1><button type="button" class="link" id="accountLogout">Abmelden</button></div>
+      <p id="accountConfirm" class="info-box" hidden>Bitte bestätige deine E-Mail-Adresse mit dem Link, den wir dir geschickt haben.
+        Danach siehst du hier auch Bestellungen, die du ohne Anmeldung gemacht hast.
+        <button type="button" class="link" id="confirmAgain">Nochmals schicken</button></p>
+      <p id="accountBenefit" class="info-box" hidden></p>
+      <div class="two-col">
+        <div><h2>Meine Bestellungen</h2><div id="accountOrders" class="lines"></div></div>
+        <aside>
+          <details class="panel"><summary>Name und Adresse</summary>
+            <form id="profileForm">
+              <label class="field">Name <input name="name" autocomplete="name" required maxlength="80"></label>
+              <label class="field">Strasse und Nr. <input name="street" autocomplete="street-address"></label>
+              <div class="row-2"><label class="field">PLZ <input name="zip" autocomplete="postal-code"></label>
+                <label class="field">Ort <input name="city" autocomplete="address-level2"></label></div>
+              <label class="field">Land <select name="country" id="profileCountry"></select></label>
+              <label class="field">Telefon <input name="phone" type="tel" autocomplete="tel"></label>
+              <button class="btn ghost block">Speichern</button>
+              <p class="warn" data-msg role="alert" hidden></p>
+            </form></details>
+          <details class="panel"><summary>Passwort ändern</summary>
+            <form id="passwordForm">
+              <label class="field">Bisheriges Passwort <input name="old" type="password" autocomplete="current-password" required></label>
+              <label class="field">Neues Passwort <input name="new" type="password" autocomplete="new-password" minlength="8" required></label>
+              <button class="btn ghost block">Ändern</button>
+              <p class="warn" data-msg role="alert" hidden></p>
+            </form></details>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" data-view="setpw">
+    <div class="account-forms one"><form id="setpwForm" class="panel">
+      <h2>Passwort setzen</h2>
+      <p class="muted small">Danach bist du angemeldet. Der Link gilt nur einmal.</p>
+      <label class="field">Neues Passwort (mind. 8 Zeichen) <input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+      <button class="btn primary block">Speichern</button>
+      <p class="warn" data-msg role="alert" hidden></p>
+    </form></div>
+  </section>
+
+  <section class="view" data-view="confirm">
+    <div class="account-forms one"><div class="panel">
+      <h2>E-Mail bestätigen</h2>
+      <p id="confirmText" role="status">Einen Moment …</p>
+      <p><a href="#/konto">Zu meinem Konto</a></p>
+    </div></div>
+  </section>
+
   <!-- ============ LEGAL PLACEHOLDERS ============ -->
   <section class="view" data-view="legal">
     <div class="page-head"><h1 id="legalTitle"></h1></div>
@@ -235,6 +323,7 @@
 
 <script src="/static/common.js"></script>
 <script src="/static/editor.js"></script>
+<script src="/static/account.js"></script>
 <script src="/static/store.js"></script>
 </body>
 </html>

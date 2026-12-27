@@ -67,7 +67,8 @@ def idle_days(conn: sqlite3.Connection, now: datetime | None = None) -> float | 
 
 
 def loaded_paper(cfg: Config, conn: sqlite3.Connection) -> str:
-    return db.get_meta(conn, "loaded_paper") or cfg.printer.default_paper
+    paper = db.get_meta(conn, "loaded_paper")
+    return paper if paper in cfg.papers else cfg.printer.default_paper   # another printer: other papers
 
 
 # ---------------------------------------------------------------- check times and print runs

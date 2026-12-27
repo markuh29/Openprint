@@ -25,10 +25,11 @@ function badge() {
 // ---------------------------------------------------------------- router
 const ROUTES = {
   '': home, preise: () => home('preise'), gestalten: design, warenkorb: cart, kasse: checkout,
-  zahlung: pay, bestellung: order, verfolgen: track, agb: legal, impressum: legal, datenschutz: legal,
+  zahlung: pay, bestellung: order, verfolgen: track, konto: account, passwort: setPassword, bestaetigen: confirmEmail, agb: legal, impressum: legal, datenschutz: legal,
 };
 const VIEW_OF = { '': 'home', preise: 'home', gestalten: 'design', warenkorb: 'cart', kasse: 'checkout',
-  zahlung: 'pay', bestellung: 'order', verfolgen: 'track', agb: 'legal', impressum: 'legal', datenschutz: 'legal' };
+  zahlung: 'pay', bestellung: 'order', verfolgen: 'track',
+  konto: 'account', passwort: 'setpw', bestaetigen: 'confirm', agb: 'legal', impressum: 'legal', datenschutz: 'legal' };
 
 function route() {
   const [name, ...args] = location.hash.replace(/^#\/?/, '').split('?')[0].split('/');
@@ -47,7 +48,7 @@ function home(anchor) {
     const cheapest = Math.min(...C.papers.map((p) => p.from_cents));
     $('heroFrom').textContent = `Ab ${money(cheapest)} pro Druck, inkl. MWST`;
     const delivery = 'Wir sind an einzelnen Tagen im Monat vor Ort. Beim Bestellen wählst du einen dieser Abholtermine, und wir drucken dein Bild rechtzeitig davor. Gedruckt wird gesammelt, damit möglichst wenig Papier verloren geht.';
-    $('faqTime').textContent = `${delivery} Ob dein Druck abholbereit ist, siehst du jederzeit unter «Bestellung verfolgen». ${C.pickup_info}`;
+    $('faqTime').textContent = `${delivery} Ob dein Druck abholbereit ist, siehst du jederzeit unter «Bestellung verfolgen», und du bekommst eine E-Mail. ${C.pickup_info}`;
     $('paperCards').innerHTML = C.papers.map((p) => `
       <article class="paper-card">
         <div class="swatch swatch-${esc(p.id)}"></div>
@@ -60,7 +61,7 @@ function home(anchor) {
       a.onclick = () => sessionStorage.setItem('preferPaper', a.dataset.paper);
     }
     $('priceTable').innerHTML = `<thead><tr><th>Format</th>${C.papers.map((p) => `<th>${esc(p.name)}</th>`).join('')}</tr></thead>
-      <tbody>${C.sizes.map((s, i) => `<tr><td>${cm(s[0])} × ${cm(s[1])} cm</td>${C.papers.map((p) => `<td>${money(p.prices[i])}</td>`).join('')}</tr>`).join('')}</tbody>`;
+      <tbody>${C.sizes.map((s, i) => `<tr><td>${cm(s[0])} × ${cm(s[1])} cm</td>${C.papers.map((p) => `<td>${!p.sizes || p.sizes.includes(i) ? money(p.prices[i]) : '–'}</td>`).join('')}</tr>`).join('')}</tbody>`;
     const ship = C.shipping.map((s) => `${s.name}${s.cents ? ` ${money(s.cents)}` : ' kostenlos'}${s.free_from_cents ? `, gratis ab ${money(s.free_from_cents)}` : ''}`).join(' · ');
     $('priceNote').textContent = `Preise pro Druck${C.vat_percent ? `, inkl. ${C.vat_percent} % MWST` : ''}. Eigene Grössen sind möglich, der Preis richtet sich nach der Fläche. ${ship}.`;
   }
@@ -152,7 +153,7 @@ async function upload(file) {
 }
 
 function showEditor(up, state) {
-  $('dropText').innerHTML = `<strong>${esc(up.filename)}</strong> · ${up.width_px} × ${up.height_px} px${up.has_profile ? '' : ' · ohne Farbprofil (sRGB angenommen)'} · <button type="button" class="link" data-pick>anderes Bild</button>`;
+  $('dropText').innerHTML = `<strong>${esc(up.filename)}</strong> · ${up.width_px} × ${up.height_px} px${up.color ? ` · ${esc(up.color)}` : ''} · <button type="button" class="link" data-pick>anderes Bild</button>`;
   $('editor').hidden = false;
   requestAnimationFrame(() => editor.load(up, state));
 }
@@ -167,7 +168,7 @@ function onEditorChange(ed) {
       const l = q.lines[0];
       if (!l.ok) { $('price').textContent = '–'; $('priceSub').textContent = l.error; return; }
       $('price').textContent = money(l.total_cents);
-      $('priceSub').textContent = (ed.s.copies > 1 ? `${ed.s.copies} × ${money(l.unit_cents)} · ` : '')
+      $('priceSub').textContent = (q.discount_cents ? `mit deinen Vorteilen ${money(l.total_cents - q.discount_cents)} · ` : '') + (ed.s.copies > 1 ? `${ed.s.copies} × ${money(l.unit_cents)} · ` : '')
         + (q.vat_percent ? `inkl. ${q.vat_percent} % MWST` : '') + (onlyPickup() ? '' : ', zzgl. Versand');
     } catch (err) { $('priceSub').textContent = err.message; }
   }, 150);
@@ -204,6 +205,7 @@ async function cart() {
         <h3>Fine-Art-Druck ${sizeText(l.item)}</h3>
         <p class="muted">${esc(detailText(l.item, C.papers))}</p>
         <p class="muted small">${esc(l.upload.filename)}</p>
+        ${p.ok && !p.quality.optimal ? `<p class="q-ok small">Druckqualität ${esc(p.quality.word)}: ${esc(p.quality.note)}</p>` : ''}
         ${p.ok ? '' : `<p class="warn">${esc(p.error)}</p>`}
         <div class="line-actions">
           <a href="#/gestalten?edit=${l.id}">Bearbeiten</a>
@@ -244,10 +246,10 @@ function summaryHtml(q, withShipping) {
     : withShipping
       ? `<div><span>Versand</span><span>${q.shipping_cents ? money(q.shipping_cents) : 'gratis'}</span></div>`
       : `<div><span>Versand</span><span class="muted">${shippingHint(q)}</span></div>`;
-  const total = withShipping ? q.total_cents : q.subtotal_cents;
+  const total = withShipping ? q.total_cents : q.subtotal_cents - q.discount_cents;
   return `<div class="sum-rows">
       <div><span>Zwischensumme</span><span>${money(q.subtotal_cents)}</span></div>
-      ${ship}
+      ${discountRow(q)}${ship}
       <div class="total"><span>Total</span><span>${money(total)}</span></div>
       ${q.vat_percent ? `<div class="muted small"><span>inkl. ${q.vat_percent} % MWST</span><span>${money(withShipping ? q.vat_cents : Math.round(total * q.vat_percent / (100 + q.vat_percent)))}</span></div>` : ''}
     </div>`;
@@ -267,6 +269,7 @@ function shippingHint(q) {
 const FORM_KEY = 'checkout.v1';
 let checkoutQuote = null;
 async function checkout() {
+  prefillCheckout();
   const lines = Cart.lines();
   if (!lines.length) { location.hash = '#/warenkorb'; return; }
   const form = $('checkoutForm');
@@ -354,6 +357,9 @@ async function refreshCheckout() {
     <span>${q.lines[i].ok ? money(q.lines[i].total_cents) : '–'}</span></div>`).join('');
   $('checkoutSummary').innerHTML = summaryHtml(q, true);
   $('payBtn').disabled = !q.ok;
+  $('payBtn').textContent = q.total_cents ? 'Kostenpflichtig bestellen' : 'Gratis bestellen';
+  $('payMethods').hidden = q.total_cents === 0;
+  $('nothingToPay').hidden = q.total_cents > 0;
 }
 
 async function submitOrder(e) {
@@ -371,6 +377,7 @@ async function submitOrder(e) {
       shipping_id: data.shipping, terms: Boolean(data.terms),
       pickup: data.pickup_date ? { date: data.pickup_date, window: data.pickup_window } : null,
     });
+    if (r.paid) Cart.clear();
     location.href = r.pay_url;
   } catch (ex) {
     err.textContent = ex.message;
@@ -409,6 +416,7 @@ async function order(orderNo, token) {
   try {
     const o = await api(`/api/orders/${encodeURIComponent(orderNo)}?token=${encodeURIComponent(token)}`);
     $('orderBox').innerHTML = orderHtml(o, true);
+    offerClaim(o);
   } catch (err) {
     $('orderBox').innerHTML = `<p class="warn">${esc(err.message)}</p>`;
   }
@@ -432,7 +440,7 @@ function orderHtml(o, fresh) {
   const pickup = o.status === 'ready'
     ? `<div class="info-box ready"><strong>Dein Druck ist abholbereit.</strong><p>Abholtermin: ${esc(when)}</p><p>${esc(o.pickup_info)}</p></div>`
     : (['paid', 'pending_payment'].includes(o.status)
-      ? `<div class="info-box"><strong>Abholtermin: ${esc(when)}</strong><p>${esc(o.pickup_info)}</p></div>`
+      ? `<div class="info-box"><strong>Abholtermin: ${esc(when)}</strong><p>${esc(o.pickup_info)} Wir melden uns per E-Mail, sobald alles bereit ist.</p></div>`
       : (o.status === 'picked_up' ? `<div class="info-box"><strong>Abgeholt am ${date(o.picked_up_at)}</strong></div>` : ''));
   return `${head}
     ${pickup}
@@ -451,7 +459,7 @@ function orderHtml(o, fresh) {
         <p>${esc(c.name)}<br>${esc(c.street)}<br>${esc(c.zip)} ${esc(c.city)}<br>${esc(COUNTRY[c.country] || c.country)}</p>
         <div class="sum-rows">
           <div><span>Zwischensumme</span><span>${money(o.subtotal_cents, o.currency)}</span></div>
-          <div><span>${esc(o.shipping_name)}</span><span>${o.shipping_cents ? money(o.shipping_cents, o.currency) : 'kostenlos'}</span></div>
+          ${discountRow(o)}<div><span>${esc(o.shipping_name)}</span><span>${o.shipping_cents ? money(o.shipping_cents, o.currency) : 'kostenlos'}</span></div>
           <div class="total"><span>Total</span><span>${money(o.total_cents, o.currency)}</span></div>
           ${o.vat_percent ? `<div class="muted small"><span>inkl. ${o.vat_percent} % MWST</span><span>${money(o.vat_cents, o.currency)}</span></div>` : ''}
         </div>
@@ -488,7 +496,10 @@ function legal(...args) {
   catch (err) { document.body.insertAdjacentHTML('afterbegin', `<p class="warn">Start fehlgeschlagen: ${esc(err.message)}</p>`); return; }
   $('shopName').textContent = $('footName').textContent = C.name;
   document.title = `${C.name} · Fine-Art-Drucke`;
+  $('file').accept = C.extensions.join(',');
+  for (const el of document.querySelectorAll('[data-formats]')) el.textContent = C.formats;
   badge();
+  await loadAccount();
   window.addEventListener('hashchange', route);
   route();
 })();

@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="de-CH">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>E-Mails · Admin</title>
+  <link rel="icon" href="/static/favicon.png">
+  <link rel="stylesheet" href="/static/shop.css">
+  <style>
+    .state-box { background: var(--accent-soft); border-radius: 10px; padding: 12px 14px; font-size: 14px; }
+    .state-box.off { background: #fbf1e6; color: var(--warn); }
+    .test-mail { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-top: 14px; }
+    .test-mail .field { flex: 1; min-width: 200px; max-width: 360px; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 8px 0; }
+  </style>
+</head>
+<body class="admin">
+<div class="proto-bar">Admin-Prototyp · <a href="/">zum Shop</a></div>
+<header class="site" id="adminHead"></header>
+<main>
+  <section class="panel">
+    <h2>Versand</h2>
+    <div class="state-box" id="state"></div>
+    <form class="test-mail" id="testForm" hidden>
+      <label class="field">Test-E-Mail an <input name="to" type="email" required></label>
+      <button class="btn">Senden</button>
+    </form>
+    <p class="small" id="testMsg" role="status"></p>
+  </section>
+  <section class="panel" style="margin-top:24px">
+    <h2>Letzte E-Mails</h2>
+    <table class="data">
+      <thead><tr><th>Erstellt</th><th>An</th><th>E-Mail</th><th>Stand</th></tr></thead>
+      <tbody id="mails"></tbody>
+    </table>
+  </section>
+</main>
+<script src="/static/common.js"></script>
+<script src="/static/admin-nav.js"></script>
+<script>
+'use strict';
+const STATE = { waiting: 'wartet', sending: 'wird gesendet', sent: 'gesendet', failed: 'nicht zugestellt', test: 'nicht verschickt (Test)' };
+
+function show(d) {
+  $('state').classList.toggle('off', d.mode !== 'smtp');
+  $('state').innerHTML = d.mode === 'smtp' ? `Eingerichtet: Versand über ${esc(d.host)}, Absender ${esc(d.sender)}.`
+    : d.mode === 'incomplete' ? `<strong>Noch nicht vollständig.</strong> ${esc(d.problem)}. Neue E-Mails warten so lange.`
+      : '<strong>Testbetrieb: Es wird nichts verschickt.</strong> Die E-Mails stehen unten zum Lesen. Den Mailserver trägst du in config.toml unter [email] ein.';
+  $('testForm').hidden = d.mode !== 'smtp';
+  $('mails').innerHTML = d.mails.map((m) => `<tr>
+      <td>${date(m.created_at)}</td><td>${esc(m.to_addr)}</td>
+      <td>${m.body ? `<details><summary>${esc(m.subject)}</summary><pre>${esc(m.body)}</pre></details>` : esc(m.subject)}
+        <span class="muted small">${esc(m.kind)}</span></td>
+      <td class="${m.status === 'failed' ? 'warn' : ''}">${STATE[m.status]}${m.sent_at ? ` ${date(m.sent_at)}` : ''}
+        ${m.error ? `<br><span class="small">${esc(m.error)}</span>` : ''}
+        ${m.status === 'failed' || (m.status === 'waiting' && m.error) ? `<br><button type="button" class="link" data-retry="${m.id}">nochmals versuchen</button>` : ''}</td>
+    </tr>`).join('') || '<tr><td colspan="4" class="muted">Noch keine E-Mails</td></tr>';
+}
+$('mails').onclick = async (e) => {
+  if (!e.target.dataset.retry) return;
+  try { show(await api(`/api/admin/mails/${e.target.dataset.retry}/retry`, {})); } catch (err) { alert(err.message); }
+};
+$('testForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const msg = $('testMsg'), button = e.target.querySelector('button');
+  button.disabled = true;
+  msg.className = 'small muted';
+  msg.textContent = 'Sende …';
+  try {
+    await api('/api/admin/mails/test', { to: e.target.elements.to.value });
+    msg.className = 'small q-good';
+    msg.textContent = 'Gesendet. Schau im Postfach nach, auch im Spam-Ordner.';
+  } catch (err) { msg.className = 'small warn'; msg.textContent = err.message; }
+  button.disabled = false;
+};
+const load = async () => show(await api('/api/admin/mails'));
+$('reload').onclick = load;
+load();
+</script>
+</body>
+</html>

@@ -33,10 +33,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from PIL import Image
-
-from . import db
-from . import colorpipe  # noqa: F401  (raises Pillow's pixel limit for large prints)
+from . import colorpipe, db, quality
 from .config import Config
 
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -62,7 +59,8 @@ def _usable_width(cfg: Config, paper_id: str) -> float:
     return cfg.paper(paper_id).roll_width_mm - 2 * cfg.layout.side_margin_mm
 
 
-def _validate(cfg: Config, conn: sqlite3.Connection, order: dict, inbox: Path) -> dict:
+def check(cfg: Config, conn: sqlite3.Connection, order: dict, inbox: Path) -> dict:
+    """Everything an order must fulfil to be printed; raises Reject (with the reason) or Pending."""
     for key in ("order_id", "item_id", "image", "width_mm", "height_mm", "paper"):
         if key not in order:
             raise Reject(f"Feld '{key}' fehlt")
@@ -104,16 +102,12 @@ def _validate(cfg: Config, conn: sqlite3.Connection, order: dict, inbox: Path) -
             raise Reject("Länger als die maximale Batch-Länge")
 
     try:
-        with Image.open(image_path) as im:
-            px_w, px_h = im.size
-            mode, has_icc = im.mode, bool(im.info.get("icc_profile"))
-            orientation = im.getexif().get(0x0112, 1)
+        info = colorpipe.probe(image_path)
+    except colorpipe.ColorError as exc:
+        raise Reject(str(exc)) from None
     except Exception as exc:  # Pillow raises many different types for broken files
         raise Reject(f"Bild lässt sich nicht öffnen: {exc}") from None
-    if orientation in (5, 6, 7, 8):
-        px_w, px_h = px_h, px_w
-    if mode == "CMYK" and not has_icc:
-        raise Reject("CMYK-Datei ohne eingebettetes ICC-Profil")
+    px_w, px_h = info.width, info.height
 
     try:
         border = float(order.get("border_mm") or 0)
@@ -144,8 +138,9 @@ def _validate(cfg: Config, conn: sqlite3.Connection, order: dict, inbox: Path) -
     dpi_w, dpi_h = src_w / (inner_w / 25.4), src_h / (inner_h / 25.4)
     # fill (cover): the side that is cut least limits the resolution; fit (contain): the other one
     eff_dpi = min(dpi_w, dpi_h) if fit == "fill" else max(dpi_w, dpi_h)
-    if eff_dpi < cfg.layout.min_effective_dpi:
-        raise Reject(f"Auflösung zu gering: {int(eff_dpi)} dpi (min. {cfg.layout.min_effective_dpi})")
+    least = quality.min_dpi(cfg, w, h)
+    if eff_dpi < least:
+        raise Reject(f"Auflösung zu gering: {int(eff_dpi)} dpi (min. {least} bei dieser Grösse)")
 
     ids = [item_id] if copies == 1 else [f"{item_id}-k{n}" for n in range(1, copies + 1)]
     for iid in ids:
@@ -207,7 +202,7 @@ def run(cfg: Config, conn: sqlite3.Connection) -> IntakeResult:
             image_name = order.get("image") if isinstance(order.get("image"), str) else None
             if image_name and Path(image_name).name != image_name:
                 image_name = None  # never move files from outside the inbox
-            v = _validate(cfg, conn, order, inbox)
+            v = check(cfg, conn, order, inbox)
         except Pending as exc:
             if time.time() - json_path.stat().st_mtime < IMAGE_WAIT_HOURS * 3600:
                 continue

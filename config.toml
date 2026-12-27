@@ -2,6 +2,7 @@
 
 # Druckermodell: Ordner printers/<modell>/ mit printer.toml (was der Drucker kann und braucht),
 # papers.toml (Papiere) und profiles/ (ICC). Andere Drucker: siehe printers/README.md.
+# Im Admin («Druck») lässt sich ein anderes Modell wählen; das geht diesem hier vor.
 printer_model = "canon-pro-2600"
 # papers_file = "meine_papiere.toml"   # optional: eigene Papierliste statt der des Modells
 
@@ -31,7 +32,8 @@ bleed_mm = 1               # image runs 1 mm past the trim line, so no white edg
 allow_rotation = true
 render_dpi = 300
 jpeg_quality = 95          # 0 = lossless (much larger PDFs)
-min_effective_dpi = 150
+min_effective_dpi = 150    # small prints need at least this; large ones less, as they are seen from further away
+min_far_dpi = 60           # the least for any size (autoprint/quality.py); 150 = same limit for all sizes
 preview_dpi = 20
 
 [triggers]
@@ -66,17 +68,28 @@ required = true            # stock never entered: nothing is printed on that pap
 name = "Fotokommission"
 sizes = ["100x150", "130x180", "150x200", "200x300", "300x400", "300x450", "400x500", "400x600", "500x700", "600x900"]
 borders_mm = [0, 10, 20, 30, 50]
-warn_dpi = 200             # below this the shop shows a warning; below min_effective_dpi it blocks
+warn_dpi = 200             # below this a print is marked «nicht optimal», with the distance it looks sharp from
 countries = ["CH", "LI"]
-pickup_info = "Abholung in [Adresse]. Wir melden uns per E-Mail, sobald dein Druck bereit ist."  # placeholder
+pickup_info = "Abholung in [Adresse]."  # placeholder
+
+[email]
+# E-mails of the shop (confirm address, new password, order confirmation, ready for pickup, moved date).
+# Without a host nothing is sent; the mails can be read in the admin under «E-Mails» (test mode).
+# The password never goes in here (public repository): environment variable OPENPRINT_SMTP_PASSWORD.
+host = ""                  # SMTP server of the mail provider, e.g. "mail.example.ch"
+port = 587                 # 587 = STARTTLS, 465 = TLS; unencrypted is not possible
+user = ""                  # login at the mail server, often the full address
+sender = ""                # address the mails come from; answers go there too
+shop_url = ""              # public address of the shop for links in mails, e.g. "https://shop.example.ch"
 
 [pricing]
-# Price points from the price calculation (Dec 2026): a price per paper for a few reference formats.
+# Starting prices per paper for a few reference formats. The admin page «Preise & Kosten» replaces them (any size).
 # Any size is priced by its area, on a straight line between the two nearest price points; smaller
 # than the smallest point costs that point's price; beyond the largest the price grows with the area.
-# Rounded to round_to_chf. The admin page can change the points and which papers are offered.
+# Rounded to round_to_chf; a size with its own price costs exactly that.
 currency = "CHF"
-vat_percent = 8.1          # prices include VAT; 0 = show no VAT
+vat_percent = 8.1          # added to every price (rounded to 5 rappen); 0 = no VAT
+prices_include_vat = false # true = the prices entered already include it
 round_to_chf = 0.5
 price_points = [
   { id = "10x15", name = "Postkarte", size = "100x150" },

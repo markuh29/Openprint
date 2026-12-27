@@ -8,95 +8,41 @@
   <link rel="stylesheet" href="/static/shop.css">
 </head>
 <body class="admin">
-<div class="proto-bar">Admin-Prototyp · ohne Login, nur lokal · <a href="/">zum Shop</a></div>
-<header class="site">
-  <span class="logo"><img src="/static/logo-mark.png" alt="" width="48" height="40">Admin</span>
-  <nav><a href="/admin" class="active">Bestellungen &amp; Druck</a><a href="/admin/anlaesse">Anlässe</a><a href="/admin/abgeschlossen">Abgeschlossen</a></nav>
-  <button type="button" class="btn" id="reload">Aktualisieren</button>
-</header>
+<div class="proto-bar">Admin-Prototyp · <a href="/">zum Shop</a></div>
+<header class="site" id="adminHead"></header>
 <main>
-  <div class="admin-grid" style="margin-top:24px">
-    <div>
+  <div data-tab="bestellungen">
+    <div class="tiles" id="tiles" aria-live="polite"></div>
     <section class="panel">
-      <h2>Bestellungen</h2>
+      <div class="panel-head"><h2>Offene Bestellungen</h2>
+        <input id="orderSearch" type="search" placeholder="Nr., Name oder E-Mail" aria-label="Bestellungen durchsuchen">
+        <select id="orderFilter" aria-label="Status"><option value="">alle</option><option value="todo">zu drucken</option>
+          <option value="pack">schneiden, verpacken</option><option value="ready">abholbereit</option><option value="pending_payment">Zahlung offen</option></select></div>
       <table class="data">
         <thead><tr><th>Nr.</th><th>Abholung</th><th>Kunde</th><th>Drucke</th><th>Total</th><th>Status</th><th></th></tr></thead>
         <tbody id="orders"></tbody>
       </table>
     </section>
+  </div>
 
-    <section class="panel" style="margin-top:24px">
-      <h2>Abholtermine</h2>
-      <p class="muted small">Tragt die Tage ein, an denen ihr vor Ort seid. Kunden können nur diese Termine wählen.
-        Mehrere Zeitfenster mit Komma trennen, z. B. <code>10:00-12:00, 14:00-17:00</code>.</p>
-      <div id="pickupDays"></div>
-      <button type="button" class="link" id="addDay">+ Termin hinzufügen</button>
-      <div class="form-row">
-        <label class="field">Wählbar frühestens … Tage nach der Bestellung <input type="number" id="leadDays" min="0" max="60"></label>
-      </div>
-      <p class="muted small">Empfehlung: Drucklauf-Intervall plus Puffer (7 + 2 = 9 Tage). Dann reicht der wöchentliche Drucklauf für jeden Termin, und es braucht keinen Extradruck.</p>
-      <button type="button" class="btn primary" id="savePickup">Speichern</button>
-      <p id="pickupMsg" class="small" hidden></p>
-      <p class="muted small" id="pickupPreview"></p>
-    </section>
-
-    <section class="panel" style="margin-top:24px">
-      <h2>Papiere</h2>
-      <p class="muted small">«im Shop bestellbar»: Kunden können es bestellen. «nur intern»: nicht im Shop, aber für Anlässe
-        (Events) wählbar, z. B. teures Fine-Art-Papier oder Einzelblätter. Bestellungen für ein abgewähltes Papier werden trotzdem gedruckt.
-        Ein neues Papier legt ihr unten mit «Papier hinzufügen» an (als Rolle oder nur als Einzelblätter), danach ICC-Profil
-        hochladen und im «Lager» den Bestand eintragen. Papiere nur als Einzelblatt kann man auch im Shop anbieten: Kunden sehen
-        dann nur Grössen, für die ein Blatt an Lager ist, und die Bestellungen warten an der Druckstation am Drucker-PC.</p>
-      <p class="muted small">Preise: Ihr tragt die Preise eurer Kalkulation ein. Jede Grösse im Shop wird nach ihrer Fläche
-        zwischen den zwei nächsten Kalkulationspreisen eingerechnet und auf 50 Rappen gerundet; unter der Postkarte gilt der
-        Postkartenpreis. Die Liste darunter zeigt das Ergebnis nach dem Speichern.</p>
-      <div id="paperList"></div>
-      <button type="button" class="btn primary" id="savePapers">Speichern</button>
-      <p id="paperMsg" class="small" hidden></p>
-      <details id="newPaperBox" style="margin-top:16px">
-        <summary><strong id="newPaperTitle">Papier hinzufügen</strong></summary>
-        <form id="newPaper" class="new-paper">
-          <label class="field">Name <input name="name" required maxlength="80" placeholder="z. B. Hahnemühle Photo Rag 308"></label>
-          <div class="field">Art
-            <div style="display:flex;gap:18px;align-items:center">
-            <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="kind" value="roll" checked> Rolle</label>
-            <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="kind" value="sheet"> nur Einzelblätter</label></div></div>
-          <label class="field" id="npWidthBox">Rollenbreite (mm) <input name="roll_width_mm" type="number" min="1" step="0.1" placeholder="610"></label>
-          <label class="field">Beschreibung <textarea name="description" rows="2" maxlength="300"></textarea></label>
-          <label class="field">Farbwiedergabe <select name="intent"><option value="relative">relativ farbmetrisch</option><option value="perceptual">wahrnehmungsorientiert</option></select></label>
-          <details><summary class="small">Druckerwarteschlangen (Windows, nur wenn das Papier eigene Treibereinstellungen braucht)</summary>
-            <label class="field small">Rolle <input name="windows_queue" maxlength="120"></label>
-            <label class="field small">Rolle randlos <input name="windows_queue_borderless" maxlength="120"></label>
-            <label class="field small">Einzelblatt <input name="windows_queue_sheet" maxlength="120"></label>
-            <label class="field small">Einzelblatt randlos <input name="windows_queue_sheet_borderless" maxlength="120"></label>
-            <p class="muted small">Leer: die Warteschlange aus printer.toml / config.toml.</p></details>
-          <div class="buttons"><button type="submit" class="btn primary" id="npSave">Hinzufügen</button>
-            <button type="button" class="link" id="npCancel" hidden>Abbrechen</button></div>
-          <p class="muted small">Neue Papiere sind zuerst «nur intern». Der Drucker-PC kennt sie ab seinem nächsten Lauf.</p>
-        </form>
-      </details>
-    </section>
-
-    <section class="panel" style="margin-top:24px">
-      <h2>Lager</h2>
-      <div id="stockPanel"></div>
-    </section>
-    </div>
-
+  <div data-tab="druck" hidden>
+    <div class="admin-grid even">
     <section class="panel">
       <h2>Druckerei <span class="muted small" id="printerName"></span></h2>
+      <label class="field">Drucker <select id="printerSel"></select></label>
+      <p class="muted small" id="printerInfo"></p>
       <label class="field">Eingelegtes Papier <select id="loadedSel"></select></label>
       <div class="buttons">
         <button type="button" class="btn primary" id="layoutBtn">PDF-Layout bauen</button>
         <button type="button" class="btn primary" id="runBtn" title="Nur im Testmodus: tut so, als wäre jetzt der nächste Drucklauf">Drucklauf simulieren</button>
         <button type="button" class="btn" id="forceBtn" title="Drucken, auch wenn die Ausnutzung noch tief ist">Jetzt drucken</button>
       </div>
-      <p class="muted small">«PDF-Layout bauen» zeigt den nächsten Batch, ohne etwas als gedruckt zu markieren.
+      <details class="how"><summary>Was machen die Knöpfe?</summary><p class="muted small">«PDF-Layout bauen» zeigt den nächsten Batch, ohne etwas als gedruckt zu markieren.
         «Drucklauf simulieren» (nur im Testmodus) stellt die Uhr auf den nächsten geplanten
         Drucklauf und druckt genau den Bogen aus der Vorschau; jeder weitere Klick ist der Lauf eine Woche später. «Jetzt drucken» druckt den nächsten Batch für das
         eingelegte Papier, auch bei schlechter Ausnutzung. Der Drucker-PC sieht die Anforderung beim nächsten kurzen
-        Blick in den Steuerordner (alle 15 Minuten), im Testmodus sofort. Einzelne Bestellungen lassen sich in der
-        Liste links mit «sofort drucken» vorziehen.</p>
+        Blick in den Steuerordner (alle 15 Minuten), im Testmodus sofort. Einzelne Bestellungen lassen sich unter
+        «Bestellungen» mit «sofort drucken» vorziehen.</p></details>
       <p id="requestBox" class="request-box" hidden></p>
 
       <div class="date-file">
@@ -139,7 +85,10 @@
         <button type="button" class="btn primary" id="savePlan">Speichern</button>
         <p id="planMsg" class="small" hidden></p>
       </details>
-
+    </section>
+    <div class="stack">
+      <section class="panel" id="resultPanel" hidden>
+        <h2>Ergebnis</h2>
       <div id="result" hidden>
         <div class="stats" id="stats"></div>
         <p id="decision" class="decision"></p>
@@ -149,16 +98,18 @@
         <div class="sheet-wrap" id="sheetWrap"><img id="sheet" alt="Layout des Batches"></div>
         <p><a id="pdfLink" target="_blank" rel="noopener">PDF öffnen</a></p>
       </div>
-
-      <h3>Drucke</h3>
+      </section>
+      <section class="panel">
+      <div class="panel-head"><h2>Drucke</h2>
+        <label class="small"><input type="checkbox" id="showPrinted"> auch gedruckte (noch nicht abgeholt)</label></div>
       <table class="data">
         <thead><tr><th>Druck</th><th>Format</th><th>Rand</th><th>Papier</th><th>dpi</th><th>Status</th></tr></thead>
         <tbody id="queueBody"></tbody>
       </table>
-    </section>
-  </div>
-
-  <section class="panel batch-panel" id="batchPanel">
+      </section>
+    </div>
+    </div>
+    <section class="panel batch-panel" id="batchPanel">
     <h2>Batches</h2>
     <h3>Geplant</h3>
     <p class="muted small">Jeder kommende Drucklauf als Bogen, so wie er heute verteilt ist. Bei jedem Drucklauf wird
@@ -169,6 +120,107 @@
       nach dem Druck noch einige Tage auf Drive (Aufräumen).</p>
     <div id="madeBatches" class="batch-grid"></div>
   </section>
+  </div>
+
+  <div data-tab="papier" hidden>
+    <div class="admin-grid even">
+    <section class="panel">
+      <h2>Papiere</h2>
+      <details class="how"><summary>Was bedeuten die Einstellungen?</summary><p class="muted small">«im Shop bestellbar»: Kunden können es bestellen. «nur intern»: nicht im Shop, aber für Anlässe
+        (Events) wählbar, z. B. teures Fine-Art-Papier oder Einzelblätter. Bestellungen für ein abgewähltes Papier werden trotzdem gedruckt.
+        Ein neues Papier legt ihr unten mit «Papier hinzufügen» an (als Rolle oder nur als Einzelblätter), danach ICC-Profil
+        hochladen und im «Lager» den Bestand eintragen. Papiere nur als Einzelblatt kann man auch im Shop anbieten: Kunden sehen
+        dann nur Grössen, für die ein Blatt an Lager ist, und die Bestellungen warten an der Druckstation am Drucker-PC.</p></details>
+      <div id="paperList"></div>
+      <button type="button" class="btn primary" id="savePapers">Speichern</button>
+      <p id="paperMsg" class="small" hidden></p>
+      <details id="newPaperBox" style="margin-top:16px">
+        <summary><strong id="newPaperTitle">Papier hinzufügen</strong></summary>
+        <form id="newPaper" class="new-paper">
+          <label class="field">Name <input name="name" required maxlength="80" placeholder="z. B. Hahnemühle Photo Rag 308"></label>
+          <div class="field">Art
+            <div style="display:flex;gap:18px;align-items:center">
+            <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="kind" value="roll" checked> Rolle</label>
+            <label style="display:flex;gap:6px;align-items:center"><input type="radio" name="kind" value="sheet"> nur Einzelblätter</label></div></div>
+          <label class="field" id="npWidthBox">Rollenbreite (mm) <input name="roll_width_mm" type="number" min="1" step="0.1" placeholder="610"></label>
+          <label class="field">Beschreibung <textarea name="description" rows="2" maxlength="300"></textarea></label>
+          <label class="field">Farbwiedergabe <select name="intent"><option value="relative">relativ farbmetrisch</option><option value="perceptual">wahrnehmungsorientiert</option></select></label>
+          <details><summary class="small">Druckerwarteschlangen (Windows, nur wenn das Papier eigene Treibereinstellungen braucht)</summary>
+            <label class="field small">Rolle <input name="windows_queue" maxlength="120"></label>
+            <label class="field small">Rolle randlos <input name="windows_queue_borderless" maxlength="120"></label>
+            <label class="field small">Einzelblatt <input name="windows_queue_sheet" maxlength="120"></label>
+            <label class="field small">Einzelblatt randlos <input name="windows_queue_sheet_borderless" maxlength="120"></label>
+            <p class="muted small">Leer: die Warteschlange aus printer.toml / config.toml.</p></details>
+          <div class="buttons"><button type="submit" class="btn primary" id="npSave">Hinzufügen</button>
+            <button type="button" class="link" id="npCancel" hidden>Abbrechen</button></div>
+          <p class="muted small">Neue Papiere sind zuerst «nur intern». Der Drucker-PC kennt sie ab seinem nächsten Lauf.</p>
+        </form>
+      </details>
+    </section>
+    <section class="panel">
+      <h2>Lager</h2>
+      <div id="stockPanel"></div>
+    </section>
+    </div>
+  </div>
+
+  <div data-tab="kosten" id="costTab" hidden>
+    <p id="costHint" class="request-box" hidden></p>
+    <div class="admin-grid cost-grid">
+    <section class="panel">
+      <h2>Preise und Kosten</h2>
+      <p class="muted small">Verkaufspreise <strong>ohne MWST</strong> eintragen, wo ihr sie festlegen wollt. Der Shop rechnet die MWST dazu und rundet auf 5 Rappen. Leere Felder rechnet der Shop selbst nach der Fläche zwischen den zwei nächsten eigenen Preisen (hellgrau, auf 50 Rappen gerundet).</p>
+      <details class="how"><summary>Wie wird gerechnet?</summary><p class="muted small">Papier: Druck plus Sicherheitsrand (Zwischenraum für
+        Schnittmarken und Beschriftung), geteilt durch die Platzausnutzung der Rolle, denn Seitenränder, Vorlauf und Lücken bleiben leer. Es zählt der Preis der eingelegten Rolle.
+        Mehr als «einzeln gedruckt» (der Druck allein auf der Rolle) kostet er nie. Tinte: bedruckte Fläche mal
+        Durchschnitt pro A4. Marge: Verkaufspreis ohne MWST minus Kosten; Arbeit, Strom, Druckkopf und Porto sind nicht drin.</p></details>
+      <form id="ccForm" class="cost-form"><label class="field">Papier <select id="ccPaper"></select></label>
+        <label class="field">Breite (cm) <input id="ccW" type="number" min="5" step="0.1" required></label>
+        <label class="field">Höhe (cm) <input id="ccH" type="number" min="5" step="0.1" required></label>
+        <label class="field">Weisser Rand <select id="ccBorder"></select></label>
+        <button class="btn primary">Rechnen</button></form>
+      <div id="ccOut"></div>
+      <div id="calc"></div>
+    </section>
+    <section class="panel">
+      <h2>Tinte</h2>
+      <div id="ink"></div>
+      <h2 style="margin-top:28px">Platzausnutzung</h2>
+      <div id="fill"></div>
+    </section>
+    </div>
+    <section class="panel" style="margin-top:24px">
+      <div class="panel-head"><h2>Papierbuch</h2><select id="bookFilter" aria-label="Papierbuch"><option value="all">alles</option><option value="roll">Rollen</option><option value="sheet">Blattware</option><option value="now">noch da</option><option value="used">fertig</option></select><a class="btn" href="/api/admin/paper-book.csv">CSV</a></div>
+      <div id="rolls"></div>
+    </section>
+    <section class="panel" style="margin-top:24px">
+      <h2>Einnahmen Anlässe und Druck-PC</h2>
+      <p class="muted small">Einnahmen aus dem Shop und was Gäste an einem Anlass bezahlen, kommen von selbst. Alles andere hier eintragen, <strong>inkl. MWST</strong> (0 = gratis).</p>
+      <div id="others"></div>
+    </section>
+    <section class="panel" style="margin-top:24px">
+      <div class="panel-head"><h2>Einkäufe Tinte</h2><select id="lotFilter" aria-label="Einkäufe"><option value="now">an Lager</option><option value="used">aufgebraucht</option><option value="all">alle</option></select></div>
+      <div id="lots"></div>
+      <p class="muted small">Was der Drucker im Monat wirklich verbraucht und eingebracht hat, steht im <a href="/admin/abgeschlossen">Druckbuch</a>.</p>
+    </section>
+  </div>
+
+  <div data-tab="termine" hidden>
+    <section class="panel narrow">
+      <h2>Abholtermine</h2>
+      <p class="muted small">Tragt die Tage ein, an denen ihr vor Ort seid. Kunden können nur diese Termine wählen.
+        Mehrere Zeitfenster mit Komma trennen, z. B. <code>10:00-12:00, 14:00-17:00</code>.</p>
+      <div id="pickupDays"></div>
+      <button type="button" class="link" id="addDay">+ Termin hinzufügen</button>
+      <div class="form-row">
+        <label class="field">Wählbar frühestens … Tage nach der Bestellung <input type="number" id="leadDays" min="0" max="60"></label>
+      </div>
+      <p class="muted small">Empfehlung: Drucklauf-Intervall plus Puffer (7 + 2 = 9 Tage). Dann reicht der wöchentliche Drucklauf für jeden Termin, und es braucht keinen Extradruck.</p>
+      <button type="button" class="btn primary" id="savePickup">Speichern</button>
+      <p id="pickupMsg" class="small" hidden></p>
+      <p class="muted small" id="pickupPreview"></p>
+    </section>
+  </div>
 </main>
 
 <dialog id="reprintDialog" class="reprint-dialog">
@@ -191,7 +243,9 @@
   </div>
 </dialog>
 <script src="/static/common.js"></script>
+<script src="/static/admin-nav.js"></script>
 <script src="/static/lager.js"></script>
 <script src="/static/admin.js"></script>
+<script src="/static/kosten.js"></script>
 </body>
 </html>

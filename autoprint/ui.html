@@ -74,22 +74,7 @@ pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 
 .held-group h3 span { flex: 1; }
 .preview-img { max-height: 360px; overflow: auto; background: #e6e2d9; border-radius: 8px; padding: 10px; text-align: center; margin-top: 10px; }
 .preview-img img { max-width: 320px; width: 100%; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.15); }
-.stock-row { border-top: 1px solid var(--line); padding: 10px 0; display: grid; gap: 6px; }
-.stock-row:first-of-type { border-top: 0; }
-.stock-row h3 { margin: 0; font-size: 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.stock-row h3 span.grow { flex: 1; }
-.tag.ok { background: var(--good-soft); color: var(--good); }
-.tag.knapp, .tag.reserve { background: var(--warn-soft); color: var(--warn); }
-.tag.leer, .tag.unbekannt { background: var(--bad-soft); color: var(--bad); }
-.meter { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; position: relative; }
-.meter i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
-.meter b { position: absolute; inset: 0 auto 0 0; background: rgba(154, 74, 0, .35); }
 .inline { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; }
-.sheet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 16px; margin: 6px 0; }
-.sheet-grid label { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.sheet-grid label.has { color: var(--ink); font-weight: 600; }
-.sheet-grid label.changed input { border-color: var(--accent); background: var(--accent-soft); }
-.sheet-grid input { width: 64px; text-align: right; font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
 input.num { width: 90px; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
 details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff;
@@ -100,7 +85,7 @@ details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 <body>
 <header>
   <span class="logo"><img src="/logo.png" alt="" onerror="this.remove()">Druck-PC</span>
-  <nav><a href="/" class="active">Übersicht</a><a href="/station">Druckstation <span class="tag" id="stationCount" hidden></span></a></nav>
+  <nav><a href="/" class="active">Übersicht</a><a href="/einlesen">Einlesen</a><a href="/station">Druckstation <span class="tag" id="stationCount" hidden></span></a></nav>
   <span class="sub" id="printer"></span>
   <span class="muted small" id="stamp"></span>
   <button class="btn" id="reload" type="button">Aktualisieren</button>
@@ -122,14 +107,15 @@ details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
           <select id="paper"></select>
           <span class="inline">Restlänge <input class="num" id="paperRoll" type="number" min="0" step="0.1" placeholder="Meter"> m</span>
           <label class="inline"><input type="checkbox" id="paperNew"> neue Rolle</label>
+          <span class="inline" id="paperBuy" hidden>Einkaufspreis CHF <input class="num" id="paperChf" type="number" min="0" step="0.05" placeholder="ohne MWST">
+            <label class="inline"><input type="checkbox" id="paperKeep"> alte Rolle zurück ins Regal</label></span>
           <button class="btn primary" id="savePaper" type="button">Papier setzen</button>
         </div>
-        <p class="small muted" style="margin:8px 0 0">Restlänge: steht nach dem Einlegen auf dem Display des Druckers (Canon zählt mit, wenn «Restmenge verwalten» an ist). Leer lassen = der Rest dieser Rolle bleibt wie bisher.</p>
+        <p class="small muted" style="margin:8px 0 0">Restlänge: steht nach dem Einlegen auf dem Display des Druckers (Canon zählt mit, wenn «Restmenge verwalten» an ist). Leer lassen = der Rest dieser Rolle bleibt wie bisher. Liegt die neue Rolle schon als Einkauf im Regal, unten im «Lager» auf «einlegen» klicken.</p>
       </section>
 
       <section class="panel">
         <h2>Lager</h2>
-        <p class="small muted" style="margin-top:0" id="stockInfo"></p>
         <div id="stock"></div>
       </section>
 
@@ -189,6 +175,7 @@ details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 </main>
 <div id="toast" hidden></div>
 
+<script src="/lager.js"></script>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -280,62 +267,10 @@ function renderPaper(s) {
   sel.innerHTML = s.papers.map((p) => `<option value="${esc(p.id)}" ${p.id === s.loaded_paper ? "selected" : ""}>${esc(p.name)} (${p.roll_width_mm} mm)</option>`).join("");
 }
 
-const m = (mm) => (mm / 1000).toFixed(2) + " m";
-function renderStock(s) {
-  const st = s.stock;
-  if (!st) return;
+function showStock(s) {
   $("stationCount").hidden = !s.station_waiting;
   $("stationCount").textContent = s.station_waiting || "";
-  $("stockInfo").textContent = `Jeder Druck wird abgezogen. Die letzten ${st.reserve_mm / 1000} m einer Rolle werden nur bedruckt, `
-    + `wenn jemand den Rest gemessen und als «geprüft» eingetragen hat (gilt für einen Druck).`;
-  if (document.activeElement?.closest?.("#stock")) return;     // do not redraw while typing
-  const LABEL = { ok: "ok", knapp: "knapp", reserve: "Reserve", leer: "leer", unbekannt: "nicht eingetragen", blatt: "nur Einzelblätter" };
-  $("stock").innerHTML = st.papers.map((p) => {
-    const r = p.roll;
-    const meter = r ? `<div class="meter" title="${m(r.remaining_mm)}"><i style="width:${Math.min(100, r.remaining_mm / 300)}%"></i>`
-      + `<b style="width:${Math.min(100, st.reserve_mm / 300)}%"></b></div>` : "";
-    const sheets = p.sheets.filter((x) => x.count > 0).map((x) => `${esc(x.name)} <strong>${x.count}</strong>`).join(" · ") || '<span class="muted">keine</span>';
-    const have = Object.fromEntries(p.sheets.map((x) => [x.format, x.count]));
-    const fmts = [...st.formats, ...p.sheets.filter((x) => !st.formats.some((f) => f.id === x.format)).map((x) => ({ id: x.format, name: x.name }))];
-    return `<div class="stock-row" data-paper="${esc(p.paper)}">
-      <h3><span class="grow">${esc(p.name)} <span class="muted small">${p.has_roll ? p.roll_width_mm + " mm" : ""}</span></span>
-        <span class="tag ${p.state}">${LABEL[p.state] || p.state}</span>
-        <span>${r ? m(r.remaining_mm) : "–"}</span></h3>
-      ${meter}
-      ${r?.checked_mm != null ? `<span class="small" style="color:var(--warn)">Rest geprüft: ${m(r.checked_mm)}, der nächste Druck darf in die Reserve.</span>` : ""}
-      ${p.has_roll ? `<details><summary>Rolle ändern</summary>
-        <div class="inline" style="margin-top:6px">Rolle: <input class="num" data-k="m" type="number" min="0" step="0.01" placeholder="Meter"> m
-          <label class="inline"><input type="checkbox" data-k="new_roll"> neue Rolle</label>
-          <label class="inline" title="Rest von Hand gemessen: erlaubt einen Druck in die Reserve"><input type="checkbox" data-k="checked"> Rest gemessen (geprüft)</label>
-          <button class="btn small primary" data-stock="roll" type="button">Rolle eintragen</button></div></details>` : ""}
-      <details class="sheet-list" ${sheetsClosed.has(p.paper) ? "" : "open"}><summary>Einzelblätter: ${sheets}</summary>
-        <div class="sheet-grid">${fmts.map((f) => `<label class="${have[f.id] ? "has" : ""}"><span>${esc(f.name)}</span>
-          <input inputmode="numeric" data-fmt="${esc(f.id)}" data-old="${have[f.id] || 0}" value="${have[f.id] || ""}" placeholder="0" aria-label="${esc(f.name)}, Anzahl Blätter"></label>`).join("")}</div>
-        <div class="inline"><button class="btn small primary" data-stock="sheet_counts" type="button">Blätter speichern</button>
-          <span class="muted small">Zahl = gezählter Bestand · +10 / −3 = dazu / weg</span></div>
-      </details></div>`;
-  }).join("");
-  for (const d of $("stock").querySelectorAll(".sheet-list")) {
-    d.ontoggle = () => { const id = d.closest("[data-paper]").dataset.paper; if (d.open) sheetsClosed.delete(id); else sheetsClosed.add(id); };
-  }
-}
-const sheetsClosed = new Set();
-$("stock").addEventListener("input", (ev) => {
-  if (ev.target.matches("[data-fmt]")) ev.target.closest("label").classList.toggle("changed", ev.target.value.trim() !== (ev.target.dataset.old === "0" ? "" : ev.target.dataset.old));
-});
-$("stock").addEventListener("keydown", (ev) => {
-  if (ev.key === "Enter" && ev.target.matches("[data-fmt]")) ev.target.closest(".sheet-list").querySelector("[data-stock]").click();
-});
-function sheetChanges(row) {   // {format: {count, add}} of the changed entries; null if one is not a number
-  const out = {};
-  for (const input of row.querySelectorAll("[data-fmt]")) {
-    const text = input.value.trim().replace("−", "-"), old = Number(input.dataset.old);
-    if (text === "" ? old === 0 : text === String(old)) continue;
-    const m = /^([+-]?)(\d+)$/.exec(text || "0");
-    if (!m) { input.focus(); return null; }
-    out[input.dataset.fmt] = m[1] ? { count: Number(m[1] + m[2]), add: true } : { count: Number(m[2]), add: false };
-  }
-  return out;
+  if (s.stock) renderStock($("stock"), s.stock, () => { refresh(); loadPlan(); loadLog(); }, "/api/stock");
 }
 
 function renderCounts(s) {
@@ -424,7 +359,7 @@ async function refresh() {
     $("printer").textContent = state.printer ? `${state.printer.name} · Senden: ${state.backend}` : "";
     $("logout").hidden = !state.auth?.password;
     $("stamp").textContent = "Stand " + new Date().toLocaleTimeString("de-CH");
-    renderAlerts(state); renderFacts(state); renderPaper(state); renderCounts(state); renderStock(state);
+    renderAlerts(state); renderFacts(state); renderPaper(state); renderCounts(state); showStock(state);
     renderHeld(state); renderBatches(state); renderPreview(state); renderJob(state.job);
   } catch (e) {
     $("alerts").innerHTML = `<div class="alert bad">Keine Verbindung zur Oberfläche: ${esc(e.message)}. Läuft «python -m autoprint ui» noch?</div>`;
@@ -465,12 +400,14 @@ async function act(path, body, confirmText) {
   } catch (e) { toast(e.message, true); }
 }
 $("savePaper").onclick = async () => {
-  const paper = $("paper").value, roll_m = $("paperRoll").value, new_roll = $("paperNew").checked;
-  if (paper === state?.loaded_paper && !roll_m) return toast("Dieses Papier ist schon gesetzt.");
-  await act("/api/paper", { paper, roll_m, new_roll },
+  const paper = $("paper").value, roll_m = $("paperRoll").value, new_roll = $("paperNew").checked, chf = $("paperChf").value;
+  if (new_roll && (!roll_m || chf === "")) return toast("Neue Rolle: bitte Länge und Einkaufspreis angeben.", true);
+  if (paper === state?.loaded_paper && !roll_m && !new_roll) return toast("Dieses Papier ist schon gesetzt.");
+  await act("/api/paper", { paper, roll_m, new_roll, chf, keep_old: $("paperKeep").checked },
     `Ist jetzt «${paperName(paper)}» eingelegt?` + (roll_m ? ` Restlänge ${roll_m} m.` : ""));
-  $("paperRoll").value = ""; $("paperNew").checked = false;
+  $("paperRoll").value = $("paperChf").value = ""; $("paperNew").checked = $("paperKeep").checked = false; $("paperBuy").hidden = true;
 };
+$("paperNew").onchange = () => { $("paperBuy").hidden = !$("paperNew").checked; };
 document.addEventListener("click", (ev) => {
   const t = ev.target.closest("button");
   if (!t) return;
@@ -479,20 +416,6 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.printed) act("/api/mark-printed", { batch_id: t.dataset.printed },
     `Ist Batch ${t.dataset.printed} wirklich vollständig aus dem Drucker gekommen?`);
   if (t.dataset.job) startJob(t.dataset.job);
-  if (t.dataset.stock) {
-    const row = t.closest("[data-paper]"), v = (k) => row.querySelector(`[data-k="${k}"]`);
-    const body = { kind: t.dataset.stock, paper: row.dataset.paper };
-    if (body.kind === "roll") {
-      Object.assign(body, { m: v("m").value, new_roll: v("new_roll").checked, checked: v("checked").checked });
-      if (body.m === "") return toast("Bitte eine Zahl eingeben.", true);
-    } else if (body.kind === "sheet_counts") {
-      body.counts = sheetChanges(row);
-      if (body.counts === null) return toast("Bitte ganze Zahlen eingeben, z. B. 25, +10 oder −3.", true);
-      if (!Object.keys(body.counts).length) return toast("Nichts geändert.", true);
-    }
-    document.activeElement?.blur();
-    act("/api/stock", body, body.checked ? `Rest von ${body.m} m wirklich gemessen? Der nächste Druck darf dann in die Reserve.` : null);
-  }
 });
 async function startJob(kind) {
   if (kind === "force" && !confirm(`Jetzt alles für «${paperName(state?.loaded_paper)}» drucken, ohne auf den Drucklauf zu warten?`)) return;

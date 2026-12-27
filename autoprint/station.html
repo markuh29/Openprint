@@ -82,7 +82,7 @@ input.num { width: 100px; font: inherit; padding: 6px 8px; border: 1px solid var
 <body>
 <header>
   <span class="logo"><img src="/logo.png" alt="" onerror="this.remove()">Druck-PC</span>
-  <nav><a href="/">Übersicht</a><a href="/station" class="active">Druckstation</a></nav>
+  <nav><a href="/">Übersicht</a><a href="/einlesen">Einlesen</a><a href="/station" class="active">Druckstation</a></nav>
   <span class="sub" id="loaded"></span>
   <span class="muted small" id="stamp"></span>
   <button class="btn" id="logout" type="button" hidden>Abmelden</button>
@@ -159,7 +159,7 @@ function sheetSvg(e) {
 function printsTable(e) {
   const rows = e.prints.map((p) => `<tr><td><img loading="lazy" src="${thumb(p.job, p.photo)}" alt=""></td>`
     + `<td><strong>${esc(p.name)}</strong><br><span class="small muted">${esc(p.who ? p.who + " · " : "")}${esc(p.event)}</span></td>`
-    + `<td>${mm(p.w, p.h)}${p.borderless ? ' <span class="tag">randlos</span>' : ""}<br><span class="small muted">${p.fit === "fit" ? "ganzes Bild (Rand)" : "füllend (beschnitten)"} · ${p.dpi} dpi</span></td>`
+    + `<td>${mm(p.w, p.h)}${p.borderless ? ' <span class="tag">randlos</span>' : ""}<br><span class="small muted">${p.fit === "fit" ? "ganzes Bild (Rand)" : "füllend (beschnitten)"} · ${p.dpi} dpi${p.quality.optimal ? "" : ` (${p.quality.word}, ${p.quality.note})`}</span></td>`
     + `<td class="num copies">${p.copies}×</td></tr>`).join("");
   return `<table class="data"><thead><tr><th></th><th>Foto</th><th>Grösse</th><th class="num">Anzahl</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
@@ -168,7 +168,8 @@ function stockForm(e) {
   const paper = e.page.paper;
   if (e.kind === "roll") return `<div class="inline" data-paper="${esc(paper)}" data-kind="roll" style="margin-top:8px">Restlänge der Rolle ${esc(e.page.paper_name)}:
     <input class="num" data-k="m" type="number" min="0" step="0.01" placeholder="Meter"> m
-    <label class="inline"><input type="checkbox" data-k="new_roll"> neue Rolle</label>
+    <label class="inline"><input type="checkbox" data-k="new_roll"> neue Rolle, gekauft für CHF</label>
+    <input class="num" data-k="chf" type="number" min="0" step="0.05" placeholder="ohne MWST" aria-label="Einkaufspreis der neuen Rolle">
     <label class="inline"><input type="checkbox" data-k="checked"> Rest gemessen (geprüft)</label>
     <button class="btn small primary" data-stock type="button">Eintragen</button></div>`;
   return `<div class="inline" data-paper="${esc(paper)}" data-kind="sheets" data-format="${esc(e.stock_format || "")}" style="margin-top:8px">
@@ -263,9 +264,10 @@ document.addEventListener("click", async (ev) => {
   if (b.hasAttribute("data-stock")) {
     const row = b.closest("[data-paper]"), v = (k) => row.querySelector(`[data-k="${k}"]`);
     const body = { kind: row.dataset.kind, paper: row.dataset.paper };
-    if (body.kind === "roll") Object.assign(body, { m: v("m").value, new_roll: v("new_roll").checked, checked: v("checked").checked });
+    if (body.kind === "roll") Object.assign(body, { m: v("m").value, new_roll: v("new_roll").checked, chf: v("new_roll").checked ? v("chf").value : null, checked: v("checked").checked });
     else Object.assign(body, { format: row.dataset.format, count: v("count").value, add: true });
     if (!(body.m || body.count)) return toast("Bitte eine Zahl eingeben.", true);
+    if (body.new_roll && body.chf === "") return toast("Neue Rolle: bitte den Einkaufspreis angeben.", true);
     if (body.checked && !confirm(`Rest von ${body.m} m wirklich gemessen? Der nächste Druck darf dann in die Reserve.`)) return;
     try { toast((await api("/api/stock", body)).message); } catch (e) { toast(e.message, true); }
     document.activeElement?.blur();

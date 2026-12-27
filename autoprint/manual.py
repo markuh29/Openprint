@@ -42,14 +42,13 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from . import backends, colorpipe, db, planner, render, runner, stock
+from . import backends, colorpipe, costs, db, limits, planner, quality, render, runner, stock
 from .config import Config
 from .nesting import DoesNotFit, Packing, Placement, Rect, pack
 from .planner import Plan, loaded_paper
 
 log = logging.getLogger("autoprint")
 
-ALLOWED = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 MAX_UPLOAD_BYTES = 400 * 1024 * 1024
 GUEST_MAX_BYTES = 80 * 1024 * 1024
 GUEST_MAX_FILES = 40           # per submission
@@ -144,7 +143,11 @@ def _normalize(cfg: Config, job: dict) -> dict:
     job.setdefault("releases", [])
     job.setdefault("previews", [])
     job.setdefault("submit", {})
-    job["submit"] = {"open": False, "code": None, "papers": None, "sizes": None, "kind": "roll", **job["submit"]}
+    job["submit"] = {"open": False, "code": None, "papers": None, "sizes": None, "kind": "roll",
+                     "limits": {}, "free_size": True,
+                     # pay: do guests who are not community members pay? None = not decided (free, income by hand);
+                     # margin: 0 = what the print costs … 100 = the normal price (shop/costs.event_price)
+                     "pay": None, "margin": 100, **job["submit"]}
     for key in ("next_sheet", "next_pool"):
         job.setdefault(key, 1)
     job.setdefault("next_photo", 1 + max((int(p["id"][1:]) for p in job["photos"]), default=0))
@@ -224,7 +227,9 @@ def list_jobs(cfg: Config) -> list[dict]:
                     continue
                 out.append({"id": job["id"], "name": job["name"], "updated_at": job["updated_at"],
                             "photos": len(job["photos"]), "pool": sum(1 for p in job["pool"] if not p.get("release")),
-                            "sheets": len(job["sheets"]), "open": job["submit"]["open"]})
+                            "sheets": len(job["sheets"]), "open": job["submit"]["open"],
+                            "waiting": sum(1 for p in job["photos"] if p.get("request") and not p.get("placed")
+                                           and ask_state(job, p["request"]) != "no")})
     return sorted(out, key=lambda j: j["updated_at"], reverse=True)
 
 
@@ -248,8 +253,8 @@ def delete_job(cfg: Config, conn: sqlite3.Connection | None, job_id: str) -> Non
 def _store_photo(cfg: Config, job_id: str, filename: str, stream, length: int, max_bytes: int) -> dict:
     """Write an upload into the job folder and make its preview; returns the photo (not yet in the job)."""
     ext = Path(str(filename)).suffix.lower()
-    if ext not in ALLOWED:
-        raise ManualError(f"{filename}: nur JPEG, PNG oder TIFF")
+    if not colorpipe.accepts(filename):
+        raise ManualError(f"{filename}: nur {colorpipe.formats_text()}")
     if not 0 < length <= max_bytes:
         raise ManualError(f"{filename}: Datei leer oder grösser als {max_bytes // (1024 * 1024)} MB")
     with editing(cfg, job_id) as job:                 # reserve the number under the lock
@@ -271,17 +276,14 @@ def _store_photo(cfg: Config, job_id: str, filename: str, stream, length: int, m
         tmp.unlink(missing_ok=True)
         raise ManualError(f"{filename}: Upload abgebrochen")
     try:
-        img, _icc = colorpipe.load(tmp)                    # also refuses CMYK without a profile
-        px_w, px_h = img.size
-        thumb = img.convert("RGB")
-        thumb.thumbnail((THUMB_PX, THUMB_PX))
+        thumb, info = colorpipe.preview(tmp, THUMB_PX)     # also refuses CMYK without a profile
         thumb.save(folder / f"{pid}_thumb.jpg", "JPEG", quality=82)
-        img.close()
     except Exception as exc:  # noqa: BLE001 - Pillow raises many types for broken files
         tmp.unlink(missing_ok=True)
-        raise ManualError(f"{filename}: Bild lässt sich nicht öffnen ({exc})") from None
+        raise ManualError(f"{filename}: Bild lässt sich nicht öffnen ({colorpipe.reason(exc)})") from None
     os.replace(tmp, path)
-    return {"id": pid, "file": path.name, "name": Path(str(filename)).name[:120], "px_w": px_w, "px_h": px_h}
+    return {"id": pid, "file": path.name, "name": Path(str(filename)).name[:120],
+            "px_w": info.width, "px_h": info.height, "color": info.color}
 
 
 def add_photo(cfg: Config, job_id: str, filename: str, stream, length: int) -> dict:
@@ -391,6 +393,49 @@ def _look(border_mm=0.0, crop=None) -> dict:
     return {"border_mm": float(border_mm or 0), "crop": dict(crop) if crop else None}
 
 
+def _clean_crop(crop, fit: str) -> dict | None:
+    """The chosen part of the picture, {x, y, w, h} as fractions; only when the print is filled."""
+    if crop is None:
+        return None
+    if fit != "fill" or not isinstance(crop, dict):
+        raise ManualError("Ungültiger Zuschnitt")
+    try:
+        x, y, cw, ch = (float(crop[k]) for k in ("x", "y", "w", "h"))
+    except (KeyError, TypeError, ValueError):
+        raise ManualError("Ungültiger Zuschnitt") from None
+    if not all(math.isfinite(v) for v in (x, y, cw, ch)) or cw <= 0.01 or ch <= 0.01 \
+            or x < -0.01 or y < -0.01 or x + cw > 1.01 or y + ch > 1.01:
+        raise ManualError("Zuschnitt liegt ausserhalb des Bildes")
+    return {"x": round(max(x, 0.0), 5), "y": round(max(y, 0.0), 5),
+            "w": round(min(cw, 1.0), 5), "h": round(min(ch, 1.0), 5)}
+
+
+def _kept_look(old: dict | None, w: float, h: float, fit: str) -> dict:
+    """Border and crop of a print the admin page changed. The page does not send them; they stay as
+    they were (a crop only while the print is filled)."""
+    border = float((old or {}).get("border_mm") or 0)
+    if border and min(w, h) - 2 * border < 20:
+        raise ManualError("Der weisse Rand ist zu breit für diese Grösse")
+    return _look(border, (old or {}).get("crop") if fit == "fill" else None)
+
+
+def _need_active(job: dict, paper: str | None) -> None:
+    """Papers can be switched off per event (submit.papers; None = all are on)."""
+    on = job["submit"].get("papers")
+    if paper and on and paper not in on:
+        raise ManualError("Dieses Papier ist für diesen Anlass ausgeschaltet")
+
+
+def _need_size(cfg: Config, job: dict, paper: str | None, w, h) -> None:
+    """The largest size of this paper, for all and for this event (limits.py)."""
+    if paper in cfg.papers and (text := limits.problem(cfg, paper, float(w), float(h), _event_limit(job, paper))):
+        raise ManualError(text)
+
+
+def _event_limit(job: dict, paper: str) -> list[float] | None:
+    return job["submit"].get("limits", {}).get(paper)
+
+
 def add_to_pool(cfg: Config, job: dict, photo: dict, w, h, paper: str, fit: str = "fill", copies=1,
                 borderless: bool = False, border_mm=0.0, crop=None, keep: bool = False) -> dict:
     if paper not in cfg.papers:
@@ -469,7 +514,6 @@ def _gap(a, b) -> float:
 
 def _check_sheet(cfg: Config, medium: dict, options: dict, items: list, photos: dict) -> dict:
     pg = page(cfg, medium, options, items)
-    warn_dpi = float(cfg.raw.get("shop", {}).get("warn_dpi", 200))
     errors, warnings, flags = [], [], {}
 
     def flag(iid, level):
@@ -489,8 +533,9 @@ def _check_sheet(cfg: Config, medium: dict, options: dict, items: list, photos: 
             errors.append(f"{photo['name']} ({label}) ragt über den bedruckbaren Bereich")
             flag(i["id"], "error")
         dpi = effective_dpi(photo, i)
-        if dpi < warn_dpi:
-            warnings.append(f"{photo['name']} ({label}): nur {dpi:.0f} dpi")
+        q = quality.judge(cfg, dpi, i["w"], i["h"])
+        if not q["optimal"]:
+            warnings.append(f"{photo['name']} ({label}): {q['word']}, {dpi:.0f} dpi, {q['note']}")
             flag(i["id"], "warn")
     marks = (options["marks"] or options["labels"]) and not pg["borderless"]
     need = options["gutter_mm"] if marks else 2 * cfg.layout.bleed_mm
@@ -683,6 +728,9 @@ def update(cfg: Config, job_id: str, data: dict) -> dict:
             job["medium"] = {**clean_medium(cfg, data["medium"], paper_needed=False), "paper": None}
         photos = {p["id"]: p for p in job["photos"]}
         if "pool" in data:
+            # pool_remove given: only these rows are changed or removed, the others stay (guest
+            # prints may have come in since the page was loaded)
+            gone = None if data.get("pool_remove") is None else {str(i) for i in data["pool_remove"]}
             wanted = {str(p.get("id")): p for p in data["pool"] or []}
             pool = []
             for item in job["pool"]:
@@ -690,8 +738,10 @@ def update(cfg: Config, job_id: str, data: dict) -> dict:
                     pool.append(item)                 # released: fixed
                     continue
                 new = wanted.get(item["id"])
-                if new is None:
-                    continue                          # removed on the page
+                if new is None:                       # removed on the page, or just not sent
+                    if gone is not None and item["id"] not in gone:
+                        pool.append(item)
+                    continue
                 changed = {**item, "w": _num(new.get("w", item["w"]), 10, 3000, "Breite"),
                            "h": _num(new.get("h", item["h"]), 10, 3000, "Höhe"),
                            "paper": new.get("paper", item["paper"]),
@@ -700,6 +750,11 @@ def update(cfg: Config, job_id: str, data: dict) -> dict:
                            "borderless": bool(new.get("borderless", item["borderless"]))}
                 if changed["paper"] not in cfg.papers:
                     raise ManualError("Unbekanntes Papier")
+                if changed["paper"] != item["paper"]:
+                    _need_active(job, changed["paper"])
+                if (changed["paper"], changed["w"], changed["h"]) != (item["paper"], item["w"], item["h"]):
+                    _need_size(cfg, job, changed["paper"], changed["w"], changed["h"])
+                changed.update(_kept_look(item, changed["w"], changed["h"], changed["fit"]))
                 _check_roll_item(cfg, changed)
                 pool.append(changed)
             job["pool"] = pool
@@ -708,6 +763,8 @@ def update(cfg: Config, job_id: str, data: dict) -> dict:
             if not isinstance(sheets, list) or len(sheets) > MAX_SHEETS:
                 raise ManualError(f"Höchstens {MAX_SHEETS} Bogen")
             seen_items, seen_sheets, clean = set(), set(), []
+            before = {i["id"]: i for s in job["sheets"] for i in s["items"]}
+            papers_before = {s["id"]: s["medium"]["paper"] for s in job["sheets"]}
             for s in sheets:
                 s = s or {}
                 sid = str(s.get("id", ""))
@@ -721,11 +778,19 @@ def update(cfg: Config, job_id: str, data: dict) -> dict:
                     if not re.match(r"^i\d+$", iid) or iid in seen_items or i.get("photo") not in photos:
                         continue
                     seen_items.add(iid)
-                    items.append({"id": iid, "photo": i["photo"],
-                                  "w": _num(i.get("w"), 10, 3000, "Breite"), "h": _num(i.get("h"), 10, 3000, "Höhe"),
+                    w, h = _num(i.get("w"), 10, 3000, "Breite"), _num(i.get("h"), 10, 3000, "Höhe")
+                    fit = "fit" if i.get("fit") == "fit" else "fill"
+                    items.append({"id": iid, "photo": i["photo"], "w": w, "h": h,
                                   "x": _num(i.get("x"), -5000, 5000, "x"), "y": _num(i.get("y"), -5000, 5000, "y"),
-                                  "rot": bool(i.get("rot")), "fit": "fit" if i.get("fit") == "fit" else "fill"})
-                clean.append({"id": sid, "medium": clean_medium(cfg, s.get("medium")), "items": items})
+                                  "rot": bool(i.get("rot")), "fit": fit, **_kept_look(before.get(iid), w, h, fit)})
+                medium = clean_medium(cfg, s.get("medium"))
+                for i in items:
+                    was = before.get(i["id"])
+                    if was is None or sorted((was["w"], was["h"])) != sorted((i["w"], i["h"])):
+                        _need_size(cfg, job, medium["paper"], i["w"], i["h"])
+                if medium["paper"] != papers_before.get(sid):
+                    _need_active(job, medium["paper"])
+                clean.append({"id": sid, "medium": medium, "items": items})
             if len(seen_items) > MAX_ITEMS:
                 raise ManualError(f"Höchstens {MAX_ITEMS} Drucke auf Einzelblättern")
             job["sheets"] = clean
@@ -736,7 +801,28 @@ def plan_photo(cfg: Config, job_id: str, photo_id: str, req: dict) -> dict:
     """Print a photo: req = {kind: roll|sheet, w, h, paper, fit, copies, borderless, format,
     width_mm, height_mm (custom sheet), sheet (sheet id to start on)}."""
     with editing(cfg, job_id, layout=True) as job:
+        _need_active(job, req.get("paper"))
+        if not req.get("borderless"):               # borderless is as wide as the roll
+            _need_size(cfg, job, req.get("paper"), _num(req.get("w"), 10, 3000, "Breite"), _num(req.get("h"), 10, 3000, "Höhe"))
         _plan(cfg, job, _photo(job, photo_id), req)
+    return job
+
+
+def set_crop(cfg: Config, job_id: str, target: str, data: dict) -> dict:
+    """Choose the part of the picture for one print: a roll print (r…), a print on a sheet (i…) or a
+    guest print not assigned yet (its photo, p…). w and h may only be swapped (portrait/landscape)."""
+    with editing(cfg, job_id, layout=True) as job:
+        busy = _released_sheets(cfg, job)
+        item = next((p for p in job["pool"] if p["id"] == target and not p.get("release")), None) \
+            or next((i for s in job["sheets"] if s["id"] not in busy for i in s["items"] if i["id"] == target), None) \
+            or next((p["request"] for p in job["photos"]
+                     if p["id"] == target and p.get("request") and not p.get("placed")), None)
+        if item is None:
+            raise ManualError("Dieser Druck lässt sich nicht mehr ändern")
+        w, h = _num(data.get("w", item["w"]), 10, 3000, "Breite"), _num(data.get("h", item["h"]), 10, 3000, "Höhe")
+        if sorted((w, h)) != sorted((float(item["w"]), float(item["h"]))):
+            raise ManualError("Die Grösse hat sich inzwischen geändert")
+        item.update(w=w, h=h, crop=_clean_crop(data.get("crop"), item["fit"]))
     return job
 
 
@@ -758,25 +844,72 @@ def _plan(cfg: Config, job: dict, photo: dict, req: dict) -> None:
                     bool(req.get("keep")))
 
 
-def move_item(cfg: Config, job_id: str, item_id: str, req: dict) -> dict:
-    """Move a print between the pool and the sheets, or to a sheet with another medium."""
+_SAME = ("photo", "paper", "w", "h", "fit", "borderless", "border_mm", "crop")
+
+
+def move_item(cfg: Config, job_id: str, item_id: str, req: dict, overview: dict | None = None) -> dict:
+    """Move a print between the pool and the sheets, or to a sheet with another medium. To sheets
+    without a format: the smallest one it fits on. req.copies: only so many of a roll print, the
+    others stay. overview (the stock): roll and sheets are only possible if there are some."""
     with editing(cfg, job_id, layout=True) as job:
         pool_item = next((p for p in job["pool"] if p["id"] == item_id and not p.get("release")), None)
         sheet = next((s for s in job["sheets"] if any(i["id"] == item_id for i in s["items"])), None)
+        if req.get("paper") and req["paper"] != (pool_item or {}).get("paper") \
+                and not (sheet and sheet["medium"]["paper"] == req["paper"]):
+            _need_active(job, req["paper"])
         if pool_item:
-            job["pool"].remove(pool_item)
-            src = {**pool_item}
+            n = int(_num(req.get("copies") or pool_item["copies"], 1, pool_item["copies"], "Anzahl"))
+            src = {**pool_item, "copies": n}
+            if n == pool_item["copies"]:
+                job["pool"].remove(pool_item)
+            else:
+                pool_item["copies"] -= n
         elif sheet:
+            if sheet["id"] in _released_sheets(cfg, job):
+                raise ManualError("Dieser Bogen ist freigegeben")
             src = next(i for i in sheet["items"] if i["id"] == item_id)
             sheet["items"].remove(src)
             src = {**src, "copies": 1, "paper": sheet["medium"]["paper"]}
         else:
             raise ManualError("Druck nicht gefunden")
-        _plan(cfg, job, _photo(job, src["photo"]), {"w": src["w"], "h": src["h"], "fit": src["fit"],
-                                                    "copies": src.get("copies", 1), "paper": src.get("paper"),
+        paper = req.get("paper") or src["paper"]
+        if overview is not None and req.get("kind") in ("roll", "sheet") and not req.get("format"):
+            stocked = usable_stock(cfg, overview)[paper]
+            if req["kind"] == "roll" and not stocked["roll"]:
+                raise ManualError(f"Keine Rolle {cfg.papers[paper].name} an Lager")
+            if req["kind"] == "sheet" and not any(t["id"] != "roll" for t in
+                                                  targets(cfg, job, {**src, "paper": paper}, {paper: stocked})):
+                raise ManualError(f"Kein passendes Blatt {cfg.papers[paper].name} an Lager")
+        if req.get("kind") == "sheet" and not req.get("format"):
+            req = {**req, **_stocked_sheet(cfg, job, {**src, "paper": paper}, overview)}
+        before = {p["id"] for p in job["pool"]}
+        _plan(cfg, job, _photo(job, src["photo"]), {"w": src["w"], "h": src["h"], "fit": src["fit"], "paper": src.get("paper"),
                                                     "border_mm": src.get("border_mm"), "crop": src.get("crop"),
-                                                    "keep": bool(src.get("crop")), **req})
+                                                    "keep": True, **req, "copies": src["copies"]})
+        for new in [p for p in job["pool"] if p["id"] not in before]:    # the same print is there already: one row
+            twin = next((p for p in job["pool"] if p is not new and not p.get("release") and p["copies"] + new["copies"] <= 100
+                         and all(p.get(k) == new.get(k) for k in _SAME)), None)
+            if twin:
+                twin["copies"] += new["copies"]
+                job["pool"].remove(new)
+        if sheet and not sheet["items"] and req.get("kind") == "roll":
+            job["sheets"].remove(sheet)
     return job
+
+
+def switches(cfg: Config, job: dict, avail: dict) -> dict[str, str]:
+    """{print id: where it could go instead}: "Blatt A4 (20 an Lager)" for one on the roll, "Rolle" for
+    one on a sheet. Only prints not released, and only if the other medium of its paper is in stock."""
+    busy, out = _released_sheets(cfg, job), {}
+    rows = [(p["id"], p["paper"], p, False) for p in job["pool"] if not p.get("release")]
+    rows += [(i["id"], s["medium"]["paper"], i, True) for s in job["sheets"] if s["id"] not in busy for i in s["items"]]
+    for iid, paper, it, on_sheet in rows:
+        if paper in cfg.papers:
+            opts = [t["label"] for t in targets(cfg, job, {"paper": paper, "w": it["w"], "h": it["h"]}, avail)
+                    if (t["id"] == "roll") == on_sheet]
+            if opts:
+                out[iid] = opts[0]
+    return out
 
 
 def arrange(cfg: Config, job_id: str, sheet_id: str | None = None) -> dict:
@@ -861,7 +994,11 @@ def set_submit(cfg: Config, job_id: str, data: dict) -> dict:
         if data.get("new_code"):
             s["code"] = _new_code(cfg)
         if "papers" in data:
-            s["papers"] = [p for p in (data["papers"] or []) if p in cfg.papers] or None
+            # the papers of this event, for guests and for the admin page; None = all
+            chosen = None if data["papers"] is None else [p for p in data["papers"] if p in cfg.papers]
+            if chosen == []:
+                raise ManualError("Mindestens ein Papier muss eingeschaltet bleiben")
+            s["papers"] = chosen
         if "sizes" in data:
             sizes = []
             for pair in (data["sizes"] or [])[:40]:
@@ -871,9 +1008,78 @@ def set_submit(cfg: Config, job_id: str, data: dict) -> dict:
                     continue
                 sizes.append([a, b])
             s["sizes"] = sizes or None
+        if "limits" in data:                        # largest print per paper of this event
+            old = dict(s["limits"])
+            for pid, size in (data["limits"] or {}).items():
+                if pid in cfg.papers:
+                    try:
+                        old[pid] = limits.clean(size)
+                    except ValueError as exc:
+                        raise ManualError(str(exc)) from None
+            s["limits"] = {pid: size for pid, size in old.items() if size}
+        if "free_size" in data:
+            s["free_size"] = bool(data["free_size"])
+        if "pay" in data:
+            s["pay"] = None if data["pay"] is None else bool(data["pay"])
+        if "margin" in data:
+            s["margin"] = round(_num(data["margin"], 0, 100, "Marge"))
         if "kind" in data:
-            s["kind"] = "sheet" if data["kind"] == "sheet" else "roll"
+            # where guest prints go when roll and sheets are both possible; ask = the print master decides
+            s["kind"] = data["kind"] if data["kind"] in ("sheet", "ask") else "roll"
     return job
+
+
+# ---------------------------------------------------------------- presets for events
+
+PRESET_FIELDS = ("papers", "limits", "sizes", "kind", "free_size", "pay", "margin")
+PRESETS_FILE = "voreinstellungen.json"
+MAX_PRESETS = 50
+
+
+def presets(cfg: Config) -> dict[str, dict]:
+    """Saved settings for events (papers, largest sizes, sizes …) by name."""
+    data = _read_json(cfg.paths.manual / PRESETS_FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _change_presets(cfg: Config, change) -> None:
+    cfg.paths.manual.mkdir(parents=True, exist_ok=True)
+    path = cfg.paths.manual / PRESETS_FILE
+    with _file_lock(path):
+        data = presets(cfg)
+        change(data)
+        _write_json(path, data)
+
+
+def save_preset(cfg: Config, name: str, job_id: str) -> str:
+    """Keep the settings of this event under a name (an existing one is replaced)."""
+    name = " ".join(str(name or "").split())[:60]
+    if not name:
+        raise ManualError("Bitte einen Namen für die Voreinstellung angeben")
+    submit = load_job(cfg, job_id)["submit"]
+
+    def change(data):
+        if name not in data and len(data) >= MAX_PRESETS:
+            raise ManualError(f"Höchstens {MAX_PRESETS} Voreinstellungen")
+        data[name] = {k: submit.get(k) for k in PRESET_FIELDS}
+    _change_presets(cfg, change)
+    return name
+
+
+def delete_preset(cfg: Config, name: str) -> None:
+    _change_presets(cfg, lambda data: data.pop(name, None))
+
+
+def apply_preset(cfg: Config, job_id: str, name: str) -> dict:
+    preset = presets(cfg).get(name)
+    if preset is None:
+        raise ManualError("Diese Voreinstellung gibt es nicht (mehr)")
+    data = {k: preset[k] for k in PRESET_FIELDS if k in preset}
+    if data.get("papers"):                          # papers may be gone since
+        data["papers"] = [p for p in data["papers"] if p in cfg.papers]
+    limits_now = load_job(cfg, job_id)["submit"]["limits"]
+    data["limits"] = {**{p: None for p in limits_now}, **(data.get("limits") or {})}
+    return set_submit(cfg, job_id, data)
 
 
 def job_by_code(cfg: Config, code: str) -> dict:
@@ -887,34 +1093,40 @@ def job_by_code(cfg: Config, code: str) -> dict:
 def guest_info(cfg: Config, job: dict, offered: list[str] | None = None, overview: dict | None = None) -> dict:
     """What guests may choose. offered: the papers for events (the shop decides; default all).
     overview: the paper stock (stock.overview); only papers and sizes that can be printed with
-    what is in stock are offered: on the roll, or on a sheet format with sheets left."""
+    what is in stock are offered: on the roll, or on a sheet format with sheets left. Papers switched
+    off for this event but in stock are listed last with ask = True: the print master says yes or no."""
     s = job["submit"]
     offered = offered if offered is not None else list(cfg.papers)
     avail = usable_stock(cfg, overview)
     sizes = s.get("sizes") or shop_sizes(cfg)
     papers = []
-    for pid in (s.get("papers") or offered):
-        if pid not in offered or pid not in cfg.papers:
+    on = s.get("papers") or offered
+    for pid in sorted(offered, key=lambda p: p not in on):        # the event's papers first
+        if pid not in cfg.papers:
             continue
-        fit = [n for n, (a, b) in enumerate(sizes) if targets(cfg, job, {"paper": pid, "w": a, "h": b}, avail)]
-        if fit:
-            p = cfg.papers[pid]
-            papers.append({"id": pid, "name": p.name, "description": p.description, "sizes": fit,
-                           "usable_width_mm": max(sizes[n][0] for n in fit)})
+        p, top = cfg.papers[pid], limits.largest(cfg, pid, _event_limit(job, pid))
+        fit = [n for n, (a, b) in enumerate(sizes) if targets(cfg, job, {"paper": pid, "w": a, "h": b}, avail)
+               and not limits.problem(cfg, pid, a, b, top)]
+        free = bool(s["free_size"] and avail[pid]["roll"])       # any size on a roll, up to the limit
+        if fit or free:
+            papers.append({"id": pid, "name": p.name, "description": p.description, "sizes": fit, "ask": pid not in on,
+                           "custom": free, "largest": top, "usable_width_mm": top[0]})
     lay = cfg.layout
     return {"name": job["name"], "sizes": sizes, "papers": papers,
-            "warn_dpi": float(cfg.raw.get("shop", {}).get("warn_dpi", 200)), "min_dpi": lay.min_effective_dpi,
-            "max_length_mm": max((b for _a, b in sizes), default=lay.max_length_mm),
+            "formats": colorpipe.formats_text(), "extensions": colorpipe.extensions(),
+            "quality": quality.rules(cfg),
+            "max_length_mm": lay.max_length_mm - lay.lead_margin_mm - lay.trail_margin_mm,
             "max_files": GUEST_MAX_FILES, "max_mb": GUEST_MAX_BYTES // (1024 * 1024), "max_copies": GUEST_MAX_COPIES}
 
 
-def new_submission(cfg: Config, code: str, name: str, note: str = "") -> dict:
+def new_submission(cfg: Config, code: str, name: str, note: str = "", member: dict | None = None) -> dict:
+    """member: {"id"} of a community member logged in: their prints are free."""
     job = job_by_code(cfg, code)
     name = " ".join(str(name or "").split())[:60]
     if not name:
         raise ManualError("Bitte deinen Namen angeben")
     sub = {"id": "s" + secrets.token_hex(5), "name": name, "note": " ".join(str(note or "").split())[:300],
-           "at": db.now_iso(), "photos": []}
+           "at": db.now_iso(), "photos": [], "paid_cents": 0, "member": bool(member), "user_id": member["id"] if member else None}
     with editing(cfg, job["id"]) as job:
         if not job["submit"]["open"]:
             raise ManualError("Einreichen ist geschlossen")
@@ -933,33 +1145,57 @@ def _guest_request(info: dict, item: dict) -> dict:
     if paper is None:
         raise ManualError("Dieses Papier ist hier nicht (mehr) erhältlich")
     w, h = _num(item.get("width_mm"), 10, 3000, "Breite"), _num(item.get("height_mm"), 10, 3000, "Höhe")
-    if sorted([w, h]) not in [info["sizes"][n] for n in paper["sizes"]]:
+    listed = sorted([w, h]) in [info["sizes"][n] for n in paper["sizes"]]
+    if not listed and paper["custom"]:
+        a, b = paper["largest"]
+        if min(w, h) < limits.MIN_MM:
+            raise ManualError(f"Mindestens {limits.MIN_MM / 10:g} cm an der kurzen Seite")
+        if min(w, h) > a + limits.SLACK_MM or max(w, h) > b + limits.SLACK_MM:
+            raise ManualError(f"Zu gross: {paper['name']} gibt es hier bis {a / 10:g} × {b / 10:g} cm")
+    elif not listed:
         raise ManualError(f"{w / 10:g}×{h / 10:g} cm gibt es auf {paper['name']} hier nicht (mehr)")
     fit = "fit" if item.get("fit") == "fit" else "fill"
     border = _num(item.get("border_mm") or 0, 0, 500, "Rand")
     if min(w, h) - 2 * border < 20:
         raise ManualError("Der weisse Rand ist zu breit für diese Grösse")
-    crop = item.get("crop")
-    if crop is not None:
-        if fit != "fill" or not isinstance(crop, dict):
-            raise ManualError("Ungültiger Zuschnitt")
-        try:
-            x, y, cw, ch = (float(crop[k]) for k in ("x", "y", "w", "h"))
-        except (KeyError, TypeError, ValueError):
-            raise ManualError("Ungültiger Zuschnitt") from None
-        if not all(math.isfinite(v) for v in (x, y, cw, ch)) or cw <= 0.01 or ch <= 0.01 \
-                or x < -0.01 or y < -0.01 or x + cw > 1.01 or y + ch > 1.01:
-            raise ManualError("Zuschnitt liegt ausserhalb des Bildes")
-        crop = {"x": round(max(x, 0.0), 5), "y": round(max(y, 0.0), 5),
-                "w": round(min(cw, 1.0), 5), "h": round(min(ch, 1.0), 5)}
+    crop = _clean_crop(item.get("crop"), fit)
     copies = int(_num(item.get("copies", 1), 1, GUEST_MAX_COPIES, "Anzahl"))
-    return {"w": w, "h": h, "paper": paper["id"], "fit": fit, "border_mm": border, "crop": crop, "copies": copies}
+    return {"w": w, "h": h, "paper": paper["id"], "fit": fit, "border_mm": border, "crop": crop, "copies": copies,
+            **({"ask": "open"} if paper["ask"] else {})}
+
+
+def ask_state(job: dict, req: dict) -> str | None:
+    """A guest print on a paper not switched on for the event: "open" until the print master
+    answers "yes" or "no". None = nothing to answer, also once the paper is switched on."""
+    state, on = req.get("ask"), job["submit"].get("papers")
+    return None if state == "open" and (not on or req["paper"] in on) else state
+
+
+def answer_request(cfg: Config, job_id: str, photo_id: str, yes: bool) -> dict:
+    """The print master's answer to a requested paper. It can be changed until the print is assigned."""
+    with editing(cfg, job_id) as job:
+        photo = _photo(job, photo_id)
+        if not (photo.get("request") or {}).get("ask") or photo.get("placed"):
+            raise ManualError("Diese Anfrage lässt sich nicht mehr beantworten")
+        photo["request"]["ask"] = "yes" if yes else "no"
+    return job
+
+
+def guest_requests(cfg: Config, code: str, sub_id: str) -> list[dict]:
+    """For the guest who handed them in: the answers to their paper requests (also once closed)."""
+    code = str(code or "").strip().upper()
+    job = next((load_job(cfg, e["job"]) for e in _all_submit(cfg) if e["code"] == code), None)
+    return [{"name": p["name"], "w": p["request"]["w"], "h": p["request"]["h"],
+             "paper": cfg.papers[p["request"]["paper"]].name if p["request"]["paper"] in cfg.papers else p["request"]["paper"],
+             "answer": ask_state(job, p["request"]) or "yes"}
+            for p in (job["photos"] if job else []) if p.get("submission") == sub_id and (p.get("request") or {}).get("ask")]
 
 
 def add_guest_photo(cfg: Config, code: str, sub_id: str, filename: str, stream, length: int, item: dict,
-                    offered: list[str] | None = None, overview: dict | None = None) -> dict:
+                    offered: list[str] | None = None, overview: dict | None = None, price=None) -> dict:
     """A photo from a guest with what they chose in the editor (item as the shop's editor makes it:
-    paper, width_mm, height_mm, border_mm, fit, crop, copies)."""
+    paper, width_mm, height_mm, border_mm, fit, crop, copies). price(job, submission, request) → what
+    one print costs the guest, with VAT; it is kept, so a later change of the margin does not touch it."""
     job = job_by_code(cfg, code)
     sub = next((s for s in job["submissions"] if s["id"] == sub_id), None)
     if sub is None:
@@ -967,8 +1203,12 @@ def add_guest_photo(cfg: Config, code: str, sub_id: str, filename: str, stream, 
     if len(sub["photos"]) >= GUEST_MAX_FILES:
         raise ManualError(f"Höchstens {GUEST_MAX_FILES} Fotos pro Einreichung")
     request = _guest_request(guest_info(cfg, job, offered, overview), item)
+    if price:
+        request["price_cents"] = price(job, sub, request)
+        if "price_cents" in item and item["price_cents"] != request["price_cents"]:
+            raise ManualError("Der Preis hat sich geändert. Bitte prüfen und nochmals einreichen.")
     photo = _store_photo(cfg, job["id"], filename, stream, length, GUEST_MAX_BYTES)
-    photo.update(submission=sub_id, placed=False, request=request)
+    photo.update(submission=sub_id, placed=False, request=request, at=db.now_iso())
     with editing(cfg, job["id"]) as job:
         next(s for s in job["submissions"] if s["id"] == sub_id)["photos"].append(photo["id"])
         job["photos"].append(photo)
@@ -1010,6 +1250,31 @@ def usable_stock(cfg: Config, overview: dict | None) -> dict[str, dict]:
     return out
 
 
+def capacity(cfg: Config, overview: dict | None) -> list[dict]:
+    """About how many more prints of each shop size the stock is good for: [{paper, name, roll_mm,
+    planned_mm, sheets, sizes: [{w, h, roll, sheet}]}]. roll_mm: without the reserve; the waiting roll
+    prints of all events are taken off. Every number is for that size alone."""
+    avail, rows = usable_stock(cfg, overview), {p["paper"]: p for p in (overview or {}).get("papers", [])}
+    price = ((overview or {}).get("costs") or {}).get("papers") or {}
+    planned = {p["paper"]: p["length_mm"] for p in roll_pool(cfg)}
+    g, out = cfg.layout.gutter_mm, []
+    for p in cfg.papers.values():
+        r, a = rows.get(p.id) or {}, avail[p.id]
+        left = (r.get("roll") or {}).get("usable_mm") or 0
+        free = max(left - planned.get(p.id, 0), 0) if a["roll"] else 0
+        fill = ((price.get(p.id) or {}).get("fill") or {}).get("value") or costs.FILL_START
+        if not (r.get("roll") or a["sheets"]):
+            continue
+        sizes = []
+        for w, h in shop_sizes(cfg):
+            on_roll = p.roll and w <= p.roll_width_mm - 2 * cfg.layout.side_margin_mm + 1
+            sizes.append({"w": w, "h": h, "roll": int(free * p.roll_width_mm * fill // ((w + g) * (h + g))) if on_roll else 0,
+                          "sheet": sum(sh["count"] * sheet_fits(cfg, p.id, sh["key"], w, h) for sh in a["sheets"]) if sheet_size_ok(cfg, w, h) else 0})
+        out.append({"paper": p.id, "name": p.name, "state": a["state"], "has_roll": p.roll, "roll_mm": left, "planned_mm": planned.get(p.id, 0),
+                    "sheets": [{"name": sh["name"], "count": sh["count"]} for sh in a["sheets"]], "sizes": sizes})
+    return out
+
+
 def _sheet_medium(cfg: Config, paper: str, key: str) -> dict:
     spec = cfg.model.sheets if cfg.model else None
     if spec and spec.format(key):
@@ -1026,6 +1291,16 @@ def _fits_sheet(cfg: Config, options: dict, paper: str, key: str, w: float, h: f
         return False
     aw, ah = pg["x1"] - pg["x0"], pg["limit"] - pg["y0"]
     return (w <= aw and h <= ah) or (h <= aw and w <= ah)
+
+
+def sheet_fits(cfg: Config, paper: str, key: str, w: float, h: float) -> int:
+    """How many prints of this size fit on a sheet, side by side all the same way (0 = none)."""
+    try:
+        pg = page(cfg, clean_medium(cfg, _sheet_medium(cfg, paper, key)), shop_options(cfg))
+    except ManualError:
+        return 0
+    aw, ah, g = pg["x1"] - pg["x0"], pg["limit"] - pg["y0"], cfg.layout.gutter_mm
+    return max(int((aw + g + 0.01) // (a + g)) * int((ah + g + 0.01) // (b + g)) for a, b in ((w, h), (h, w)))
 
 
 def shop_options(cfg: Config) -> dict:
@@ -1109,9 +1384,10 @@ def inbox(cfg: Config, job: dict, overview: dict | None) -> list[dict]:
             continue
         opts = targets(cfg, job, req, avail)
         out.append({"photo": photo["id"], "name": photo["name"], "who": subs.get(photo.get("submission"), "Gast"),
-                    "submission": photo.get("submission"), "request": req,
+                    "submission": photo.get("submission"), "request": req, "ask": ask_state(job, req),
                     "paper_name": cfg.papers[req["paper"]].name if req["paper"] in cfg.papers else req["paper"],
-                    "dpi": round(effective_dpi(photo, req)), "targets": opts, "default": default_target(job, opts)})
+                    "dpi": round(effective_dpi(photo, req)),
+                    "quality": quality.judge(cfg, effective_dpi(photo, req), req["w"], req["h"]), "targets": opts, "default": default_target(job, opts)})
     return out
 
 
@@ -1120,10 +1396,13 @@ def assign(cfg: Config, job_id: str, choices: dict, overview: dict | None) -> tu
     | "auto" (the suggestion)}. Only where the stock allows it."""
     avail = usable_stock(cfg, overview)
     problems = []
-    with editing(cfg, job_id, layout=True) as job:
+    with editing(cfg, job_id) as job:
         for photo in job["photos"]:
             req = photo.get("request")
             if photo["id"] not in choices or not req or photo.get("placed"):
+                continue
+            if ask_state(job, req) in ("open", "no"):
+                problems.append(f"{photo['name']}: Das Papier ist angefragt und noch nicht zugesagt")
                 continue
             opts = targets(cfg, job, req, avail)
             want = str(choices[photo["id"]] or "auto")
@@ -1141,9 +1420,42 @@ def assign(cfg: Config, job_id: str, choices: dict, overview: dict | None) -> tu
             try:
                 _plan(cfg, job, photo, plan)
                 photo["placed"] = True
+                if target != "roll":
+                    job["layout_rev"] += 1            # open pages must reload before they save sheets
             except ManualError as exc:
                 problems.append(f"{photo['name']}: {exc}")
     return job, problems
+
+
+def auto_assign(cfg: Config, job_id: str, overview: dict | None) -> dict:
+    """Put guest prints on the roll or on sheets where nobody has to decide. What stays for the print
+    master: requested papers, nothing in stock, or both possible and the event wants to be asked."""
+    job = load_job(cfg, job_id)
+    choices = {}
+    for x in inbox(cfg, job, overview):
+        ids = [t["id"] for t in x["targets"]]
+        unclear = job["submit"].get("kind") == "ask" and "roll" in ids and len(ids) > 1
+        if ids and not unclear and x["ask"] not in ("open", "no"):
+            choices[x["photo"]] = "auto"
+    if not choices:
+        return job
+    job, problems = assign(cfg, job_id, choices, overview)
+    for p in problems:
+        log.warning("Anlass %s, nicht automatisch zugeordnet: %s", job_id, p)
+    return job
+
+
+def _stocked_sheet(cfg: Config, job: dict, req: dict, overview: dict | None) -> dict:
+    """The smallest sheet a print fits on, if possible one in stock: the medium fields for _plan."""
+    keys = [t["id"].split(":", 1)[1] for t in targets(cfg, job, req, usable_stock(cfg, overview)) if t["id"] != "roll"]
+    if not keys:
+        formats = sorted(cfg.model.sheets.formats if cfg.model and cfg.model.sheets else [],
+                         key=lambda f: f.width_mm * f.height_mm)
+        keys = [f.id for f in formats if _fits_sheet(cfg, job["options"], req["paper"], f.id, float(req["w"]), float(req["h"]))]
+    if not keys:
+        raise ManualError(f"{req['w'] / 10:g}×{req['h'] / 10:g} cm passt auf kein Blattformat")
+    m = _sheet_medium(cfg, req["paper"], keys[0])
+    return {k: m.get(k) for k in ("format", "width_mm", "height_mm")} | {"borderless": False}
 
 
 def plan_submissions(cfg: Config, job_id: str, sub_id: str | None = None,
@@ -1151,8 +1463,18 @@ def plan_submissions(cfg: Config, job_id: str, sub_id: str | None = None,
     """Assign the open prints of a submission (or of all) as suggested."""
     job = load_job(cfg, job_id)
     choices = {p["id"]: "auto" for p in job["photos"]
-               if p.get("request") and not p.get("placed") and (not sub_id or p.get("submission") == sub_id)}
+               if p.get("request") and not p.get("placed") and ask_state(job, p["request"]) not in ("open", "no") and (not sub_id or p.get("submission") == sub_id)}
     return assign(cfg, job_id, choices, overview)
+
+
+def set_paid(cfg: Config, job_id: str, sub_id: str, cents: int) -> dict:
+    """How much this guest has paid so far, with VAT (0 = nothing)."""
+    with editing(cfg, job_id) as job:
+        sub = next((s for s in job["submissions"] if s["id"] == sub_id), None)
+        if sub is None:
+            raise ManualError("Einreichung nicht gefunden")
+        sub["paid_cents"] = cents
+    return job
 
 
 def remove_submission(cfg: Config, job_id: str, sub_id: str) -> dict:
@@ -1160,6 +1482,8 @@ def remove_submission(cfg: Config, job_id: str, sub_id: str) -> dict:
         sub = next((s for s in job["submissions"] if s["id"] == sub_id), None)
         if sub is None:
             raise ManualError("Einreichung nicht gefunden")
+        if sub.get("paid_cents"):
+            raise ManualError("Diese Einreichung ist bezahlt. Zuerst die Zahlung zurücknehmen (Abrechnung)")
         ids = set(sub["photos"])
         if any(p["photo"] in ids and p.get("release") for p in job["pool"]):
             raise ManualError("Fotos dieser Einreichung sind schon freigegeben")
@@ -1628,6 +1952,8 @@ def _summary(cfg: Config, e: dict) -> list[dict]:
                          "borderless": e["page"]["borderless"],
                          "dpi": round(info["dpi"] if info.get("dpi") else effective_dpi(info, it))}
         out = list(same.values())
+    for p in out:
+        p["quality"] = quality.judge(cfg, p["dpi"], p["w"], p["h"])
     return out
 
 
@@ -1773,6 +2099,7 @@ def print_entry(cfg: Config, conn: sqlite3.Connection, entry_id: str, wait_secon
                             existing=e.get("source") == "shop")
             out.append(r)
             if r["status"] in ("sent", "unknown"):  # unknown: rather count it
+                costs.book(cfg, conn, r["batch_id"])
                 if e["kind"] == "roll":
                     stock.use_roll(conn, plan.paper_id, plan.length_mm, r["batch_id"])
                 else:
@@ -1911,9 +2238,7 @@ def shop_thumb(cfg: Config, conn: sqlite3.Connection, item_id: str) -> Path:
     out = cfg.paths.tmp / "station-thumbs" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', item_id)}.jpg"
     if not out.is_file():
         out.parent.mkdir(parents=True, exist_ok=True)
-        img, _icc = colorpipe.load(Path(row["image_path"]))
-        img = img.convert("RGB")
-        img.thumbnail((THUMB_PX, THUMB_PX))
+        img, _info = colorpipe.preview(Path(row["image_path"]), THUMB_PX)
         img.save(out, "JPEG", quality=80)
     return out
 
@@ -1945,8 +2270,15 @@ def view(cfg: Config, job: dict, offered: list[str] | None = None, overview: dic
         if pair not in sizes:
             sizes.append(pair)
     releases = release_state(cfg, job)
+    on, avail = job["submit"].get("papers"), usable_stock(cfg, overview)
+    guest_sizes = job["submit"].get("sizes") or shop_sizes(cfg)
     rel = {r["id"]: r for r in releases}
-    pool = [{**p, "state": rel.get(p.get("release"), {}).get("status", "pool") if p.get("release") else "pool"}
+    price = (overview or {}).get("costs")
+
+    def cost(it: dict, paper: str):
+        c = costs.print_cost(cfg, price, paper, it["w"], it["h"], it.get("border_mm") or 0)["cents"] if price and paper in cfg.papers else None
+        return None if c is None else round(c)
+    pool = [{**p, "cost_cents": cost(p, p["paper"]), "state": rel.get(p.get("release"), {}).get("status", "pool") if p.get("release") else "pool"}
             for p in job["pool"]]
     return {
         "job": job,
@@ -1956,7 +2288,12 @@ def view(cfg: Config, job: dict, offered: list[str] | None = None, overview: dic
         "busy_sheets": sorted(_released_sheets(cfg, job)),
         "inbox": inbox(cfg, job, overview),
         "papers": [{"id": p.id, "name": p.name, "roll_width_mm": p.roll_width_mm, "roll": p.roll,
-                    "borderless_roll": borderless_ok(cfg, {"kind": "roll", "paper": p.id})}
+                    "borderless_roll": borderless_ok(cfg, {"kind": "roll", "paper": p.id}),
+                    "active": not on or p.id in on,                # switched on for this event
+                    "largest": limits.largest(cfg, p.id),          # for every event
+                    "limit": limits.largest(cfg, p.id, _event_limit(job, p.id)),
+                    "guest_sizes": [s for s in guest_sizes         # what guests could choose now
+                                    if not limits.problem(cfg, p.id, *s, _event_limit(job, p.id)) and targets(cfg, job, {"paper": p.id, "w": s[0], "h": s[1]}, avail)]}
                    for p in cfg.papers.values() if offered is None or p.id in offered],
         "sheet_formats": [{"id": f.id, "name": f.name, "width_mm": f.width_mm, "height_mm": f.height_mm}
                           for f in spec.formats] if spec else [],
@@ -1965,7 +2302,9 @@ def view(cfg: Config, job: dict, offered: list[str] | None = None, overview: dic
                          "length_max_mm": spec.length_max_mm} if spec else None,
         "sizes": sorted(sizes, key=lambda s: s[0] * s[1]),
         "shop_sizes": shop_sizes(cfg),
-        "warn_dpi": float(cfg.raw.get("shop", {}).get("warn_dpi", 200)),
+        "quality": quality.rules(cfg),
+        "presets": sorted(presets(cfg), key=str.lower),
+        "switches": switches(cfg, job, avail),
         "side_margin_mm": cfg.layout.side_margin_mm,
     }
 

@@ -1,8 +1,9 @@
 """Interface for the printer PC: python -m autoprint ui
 
-Two pages:
+Three pages:
 - /          overview: what the scheduler does, the paper stock, plus the manual steps of the
              command line (paper change, stock, release, mark printed, run, preview).
+- /einlesen  import: photos from a stick, a card or another device become prints (ingest.py).
 - /station   «Druckstation»: prints of events released online (manual.py). Shows what to load and
              exactly what will be printed, and prints only after someone confirms it here.
 
@@ -34,14 +35,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import cli, db, manual, planner, runner, stock
+from . import cli, db, ingest, manual, planner, runner, stock
 from .config import load
 
 log = logging.getLogger("autoprint")
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = Path(__file__).with_name("ui.html")
 STATION_PAGE = Path(__file__).with_name("station.html")
+INGEST_PAGE = Path(__file__).with_name("einlesen.html")
 LOGO = ROOT / "shop" / "static" / "logo-mark.png"
+LAGER_JS = ROOT / "shop" / "static" / "lager.js"    # the stock panel, shared with the admin
+CROP_JS = ROOT / "shop" / "static" / "crop.js"      # crop editor, shared with the events page
 # The scheduler runs every 15 minutes; much longer without a run means it is not running.
 SCHEDULER_LATE_MINUTES = 40
 LOG_LINES = 300
@@ -282,14 +286,17 @@ def log_tail(cfg, lines: int = LOG_LINES) -> list[str]:
 
 # ---------------------------------------------------------------- actions
 
-def set_paper(cfg, conn, paper: str, roll_m=None, new_roll: bool = False) -> str:
+def set_paper(cfg, conn, paper: str, roll_m=None, new_roll: bool = False, chf=None, keep_old: bool = False) -> str:
     """Roll change. roll_m: remaining length of the roll put in (from the printer's display or new)."""
     if paper not in cfg.papers or not cfg.papers[paper].roll:
         raise UiError("Unbekanntes Rollenpapier")
     extra = ""
+    if new_roll and (roll_m in (None, "") or chf in (None, "")):
+        raise UiError("Neue Rolle: bitte Länge und Einkaufspreis angeben (CHF ohne MWST)")
     if roll_m not in (None, ""):
         try:
-            extra = " · " + stock.set_roll(cfg, conn, paper, float(roll_m) * 1000, "Druck-PC", new_roll=new_roll)
+            extra = " · " + stock.set_roll(cfg, conn, paper, float(roll_m) * 1000, "Druck-PC", new_roll=new_roll,
+                                             chf=chf if new_roll else None, keep_old=keep_old)
         except (stock.StockError, ValueError) as exc:
             raise UiError(str(exc)) from None
     db.set_meta(conn, "loaded_paper", paper)
@@ -298,14 +305,14 @@ def set_paper(cfg, conn, paper: str, roll_m=None, new_roll: bool = False) -> str
     return f"Eingelegtes Papier: {cfg.papers[paper].name}{extra}"
 
 
-def change_stock(cfg, conn, body: dict) -> str:
+def change_stock(cfg, conn, body: dict) -> dict:
     try:
         msg = stock.apply(cfg, conn, {**body, "mm": float(body["m"]) * 1000 if body.get("m") not in (None, "") else None,
                                       "by": "Druck-PC"})
     except (stock.StockError, ValueError, KeyError) as exc:
         raise UiError(str(exc)) from None
     stock.publish(cfg, conn)
-    return msg
+    return {"ok": True, "message": msg, "stock": stock.overview(cfg, conn)}
 
 
 def release(cfg, conn, ident: str) -> str:
@@ -468,6 +475,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(PAGE, "text/html; charset=utf-8")
             if parts == ["station"]:
                 return self._file(STATION_PAGE, "text/html; charset=utf-8")
+            if parts == ["einlesen"]:
+                return self._file(INGEST_PAGE, "text/html; charset=utf-8")
+            if parts == ["api", "einlesen"]:
+                cfg = self._cfg()
+                return self._json({**ingest.options(cfg), "files": ingest.files(cfg), "waiting": ingest.waiting(cfg),
+                                   "job": self.job.state(), "auth": self._auth_state()})
+            if len(parts) == 2 and parts[0] == "einlesen-thumb":
+                px = ingest.LARGE_PX if "gross" in parse_qs(url.query) else ingest.THUMB_PX
+                return self._file(ingest.thumb(self._cfg(), parts[1], px), "image/jpeg")
+            if parts == ["crop.js"]:
+                return self._file(CROP_JS, "text/javascript; charset=utf-8")
+            if parts == ["lager.js"]:
+                return self._file(LAGER_JS, "text/javascript; charset=utf-8")
             if parts == ["login"]:
                 return self._html(LOGIN_PAGE)
             if parts == ["logo.png"]:
@@ -497,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._file(path, "image/jpeg")
                 return self._file(manual.thumb_path(self._cfg(), parts[1], parts[2]), "image/jpeg")
             return self._json({"error": "Nicht gefunden"}, 404)
-        except (UiError, manual.ManualError) as exc:
+        except (UiError, manual.ManualError, ingest.IngestError) as exc:
             return self._json({"error": str(exc)}, 400)
         except Exception as exc:     # noqa: BLE001 - show it on the page, keep serving
             log.exception("Druck-PC-Oberfläche")
@@ -536,7 +556,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             return handler(url, parts)
-        except (UiError, manual.ManualError) as exc:
+        except (UiError, manual.ManualError, ingest.IngestError) as exc:
             return self._json({"error": str(exc)}, 400)
         except Exception as exc:     # noqa: BLE001
             log.exception("Druck-PC-Oberfläche")
@@ -560,13 +580,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True}, headers={"Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"})
         if parts == ["api", "paper"]:
             msg = self._with_db(lambda c, conn: set_paper(c, conn, str(body.get("paper", "")), body.get("roll_m"),
-                                                          bool(body.get("new_roll"))))
+                                                          bool(body.get("new_roll")), body.get("chf"), bool(body.get("keep_old"))))
         elif parts == ["api", "stock"]:
-            msg = self._with_db(lambda c, conn: change_stock(c, conn, body))
+            return self._json(self._with_db(lambda c, conn: change_stock(c, conn, body)))
         elif parts == ["api", "release"]:
             msg = self._with_db(lambda c, conn: release(c, conn, str(body.get("id", ""))))
         elif parts == ["api", "mark-printed"]:
             msg = self._with_db(lambda c, conn: mark_printed(c, conn, str(body.get("batch_id", ""))))
+        elif parts == ["api", "einlesen"]:
+            names = body.get("names") if isinstance(body.get("names"), list) else []
+            return self._json(self._with_db(lambda c, conn: ingest.enqueue(c, conn, names, body)))
+        elif parts == ["api", "einlesen", "entfernen"]:
+            names = body.get("names") if isinstance(body.get("names"), list) else []
+            msg = f"{ingest.remove(self._cfg(), names)} Foto(s) gelöscht"
         elif parts == ["api", "job"]:
             self.job.start(self.config_path, str(body.get("kind", "")))
             return self._json({"ok": True, "job": self.job.state()})
@@ -612,6 +638,10 @@ class Handler(BaseHTTPRequestHandler):
             "Set-Cookie": f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_HOURS * 3600}"})
 
     def _put(self, url, parts):
+        if parts == ["api", "einlesen"]:                 # one photo as the plain request body
+            name = parse_qs(url.query).get("name", [""])[0]
+            length = int(self.headers.get("Content-Length") or 0)
+            return self._json({"name": ingest.save_upload(self._cfg(), name, self.rfile, length)})
         return self._json({"error": "Nicht gefunden"}, 404)
 
     def _delete(self, url, parts):

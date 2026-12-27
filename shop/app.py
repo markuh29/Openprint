@@ -1,8 +1,8 @@
 """Shop prototype: storefront (/), admin (/admin, /admin/anlaesse) and their JSON API.
 
-Local development (binds to 127.0.0.1). The admin has no login unless the environment variable
-OPENPRINT_ADMIN_PASSWORD is set: then everything but the storefront and the guest page (/e/<code>)
-needs it. The print side cannot tell these orders from any other source: paid orders arrive in
+Local development (binds to 127.0.0.1). The admin has no login until there is an admin account
+(accounts.py) or the environment variable OPENPRINT_ADMIN_PASSWORD: then everything but the
+storefront, the accounts and the guest page (/e/<code>) is for admins only. The print side cannot tell these orders from any other source: paid orders arrive in
 the inbox as image + JSON.
 """
 from __future__ import annotations
@@ -16,53 +16,143 @@ import secrets
 import shutil
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from flask import Flask, Response, abort, jsonify, redirect, request, send_file, send_from_directory, session
+from itsdangerous import BadData, URLSafeTimedSerializer
+from flask import Flask, Response, abort, g, jsonify, redirect, request, send_file, send_from_directory, session
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from autoprint import backends, colorpipe, db, intake, planner, render, runner, stats  # noqa: E402
-from autoprint.config import Layout, Paper, Triggers, load, write_trigger_overrides  # noqa: E402
+from autoprint import backends, colorpipe, db, intake, limits, planner, quality, render, runner, stats  # noqa: E402
+from autoprint import costs as print_costs  # noqa: E402
+from autoprint.config import Layout, Triggers, load, printer_choices, write_printer_choice, write_trigger_overrides  # noqa: E402
 
-from . import events, payments, store  # noqa: E402
+from . import accounts, costs, events, mailer, payments, store  # noqa: E402
 
 CONFIG_PATH = os.environ.get("AUTOPRINT_CONFIG", str(ROOT / "config.toml"))
-ALLOWED = {".jpg", ".jpeg", ".tif", ".tiff", ".png"}
 PREVIEW_PX = 1600
 
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024
 app.config["AUTOPRINT_CONFIG"] = CONFIG_PATH
-app.config["SECRET_KEY"] = os.environ.get("OPENPRINT_SECRET_KEY") or secrets.token_hex(32)
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
 app.config["SESSION_COOKIE_SAMESITE"] = "Strict"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.register_blueprint(events.bp)
+app.register_blueprint(costs.bp)
 
-# ---------------------------------------------------------------- admin login (optional)
-# Without OPENPRINT_ADMIN_PASSWORD the admin is open (local prototype). With it, only these are public:
+
+
+def _secret_key() -> str:
+    """Signs the login cookies. Kept in the local folder, so a restart does not log everyone out."""
+    if os.environ.get("OPENPRINT_SECRET_KEY"):
+        return os.environ["OPENPRINT_SECRET_KEY"]
+    path = load(CONFIG_PATH).paths.db.parent / "shop_secret.key"
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_hex(32))
+    return path.read_text(encoding="ascii").strip()
+
+
+app.config["SECRET_KEY"] = _secret_key()
+
+# ---------------------------------------------------------------- login and access
+# Everything else is for admins only, as soon as there is an admin login (_admin_open).
 PUBLIC_PREFIXES = ("/static/", "/api/config", "/api/upload", "/uploads/", "/api/quote", "/api/checkout",
                    "/api/orders/", "/shop-thumbs/", "/api/pickup/", "/e/", "/api/einreichen/", "/admin/login",
-                   "/api/admin/login")
+                   "/api/admin/login", "/api/account")
+MAX_PER_HOUR = 10                                # new accounts, or password mails, per network address
+CONFIRM_DAYS = 30
 _failures: dict[str, tuple[int, float]] = {}
+_asked: dict[tuple[str, str], list[float]] = {}
 
 
 def _admin_password() -> str:
     return os.environ.get("OPENPRINT_ADMIN_PASSWORD", "")
 
 
+@contextmanager
+def shop_db():
+    conn = store.connect(cfg())
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def current_user():
+    """The account logged in, or None. Read once per request, so a lock or a new role counts at once."""
+    if "user" not in g:
+        g.user = None
+        if session.get("uid"):
+            with shop_db() as conn:
+                row = conn.execute("SELECT * FROM users WHERE id=? AND session=? AND active=1",
+                                   (session["uid"], session.get("v"))).fetchone()
+            g.user = row
+    return g.user
+
+
+def _admin_open() -> bool:
+    """Local prototype: neither an admin password nor an admin account exists yet."""
+    if _admin_password():
+        return False
+    with shop_db() as conn:
+        return not accounts.admin_exists(conn)
+
+
+def is_admin() -> bool:
+    user = current_user()
+    return bool((session.get("admin") and _admin_password()) or (user and user["role"] == "admin") or _admin_open())
+
+
+def _admin_name() -> str:
+    user = current_user()
+    return user["name"] if user else "Admin"
+
+
 @app.before_request
 def admin_gate():
-    if not _admin_password() or request.path == "/" or request.path.startswith(PUBLIC_PREFIXES):
-        return None
-    if session.get("admin"):
+    if request.path == "/" or request.path.startswith(PUBLIC_PREFIXES) or is_admin():
         return None
     if request.path.startswith("/api/") or request.method != "GET":
-        return jsonify({"error": "Bitte anmelden", "login": True}), 401
+        return jsonify({"error": "Bitte als Admin anmelden", "login": True}), 401
     return redirect("/admin/login?next=" + request.path)
+
+
+def _log_in(user) -> None:
+    session.clear()
+    session.permanent = True
+    session["uid"], session["v"] = user["id"], user["session"]
+    g.user = user
+
+
+def _throttled(attempt):
+    """Run a login attempt (returns True if it worked); five failures block the address for a minute."""
+    ip = request.remote_addr or "?"
+    n, until = _failures.get(ip, (0, 0.0))
+    if n >= 5 and until > time.time():
+        return error(f"Zu viele Versuche. Bitte {until - time.time():.0f} Sekunden warten.", 429)
+    if not attempt():
+        _failures[ip] = (n + 1, time.time() + 60)
+        time.sleep(1)
+        return error("E-Mail oder Passwort stimmt nicht", 401)
+    _failures.pop(ip, None)
+    return None
+
+
+def _account_login(body: dict, role: str | None = None) -> bool:
+    with shop_db() as conn:
+        user = accounts.login(conn, body.get("email"), body.get("password"))
+    if user is None or (role and user["role"] != role):
+        return False
+    _log_in(user)
+    return True
 
 
 @app.get("/admin/login")
@@ -72,23 +162,25 @@ def admin_login_page():
 
 @app.post("/api/admin/login")
 def admin_login():
-    ip = request.remote_addr or "?"
-    n, until = _failures.get(ip, (0, 0.0))
-    if n >= 5 and until > time.time():
-        return error(f"Zu viele Versuche. Bitte {until - time.time():.0f} Sekunden warten.", 429)
-    password = str((request.get_json(silent=True) or {}).get("password", ""))
-    if not _admin_password() or not hmac.compare_digest(password.encode(), _admin_password().encode()):
-        _failures[ip] = (n + 1, time.time() + 60)
-        time.sleep(1)
-        return error("Falsches Passwort", 401)
-    _failures.pop(ip, None)
-    session.clear()
-    session["admin"] = True
-    return jsonify({"ok": True})
+    """An admin account (e-mail and password), or without an e-mail OPENPRINT_ADMIN_PASSWORD."""
+    body = request.get_json(silent=True) or {}
+
+    def attempt() -> bool:
+        if body.get("email"):
+            return _account_login(body, role="admin")
+        if not _admin_password() or not hmac.compare_digest(str(body.get("password", "")).encode(),
+                                                            _admin_password().encode()):
+            return False
+        session.clear()
+        session["admin"] = True
+        return True
+
+    return _throttled(attempt) or jsonify({"ok": True})
 
 
 @app.post("/api/admin/logout")
-def admin_logout():
+@app.post("/api/account/logout")
+def logout():
     session.clear()
     return jsonify({"ok": True})
 
@@ -137,12 +229,26 @@ def api_config():
             if not sizes:
                 continue
             entry.update(sizes=sizes, sheet=True, usable_width_mm=max(s["sizes"][n][0] for n in sizes))
+        entry["largest"] = p["largest"]
+        entry["usable_width_mm"] = min(entry["usable_width_mm"], p["largest"][0])
+        if any(limits.problem(c, p["id"], *size) for size in s["sizes"]):
+            entry["sizes"] = [n for n in entry.get("sizes", range(len(s["sizes"]))) if not limits.problem(c, p["id"], *s["sizes"][n])]
+            if not entry["sizes"]:
+                continue
+        if p["min_size"] or p["max_size"]:          # the admin's size range for this paper
+            sizes = [n for n in entry.get("sizes", range(len(s["sizes"])))
+                     if store.size_in_range(*s["sizes"][n], p["min_size"], p["max_size"])]
+            if not sizes:
+                continue
+            entry.update(sizes=sizes, min_size=p["min_size"], max_size=p["max_size"],
+                         range_text=store.range_text(p["min_size"], p["max_size"]))
         entry["from_cents"] = min(entry["prices"][n] for n in entry.get("sizes", range(len(s["sizes"]))))
         papers.append(entry)
     return jsonify({
         "name": s["name"], "papers": papers, "sizes": s["sizes"],
+        "formats": colorpipe.formats_text(), "extensions": colorpipe.extensions(),
         "borders_mm": s["borders_mm"],
-        "warn_dpi": s["warn_dpi"], "min_dpi": c.layout.min_effective_dpi, "countries": s["countries"],
+        "quality": quality.rules(c), "countries": s["countries"],
         "max_length_mm": c.layout.max_length_mm - c.layout.lead_margin_mm - c.layout.trail_margin_mm,
         "currency": s["currency"], "vat_percent": s["vat_percent"], "shipping": store.shipping_options(c, 0),
         "pickup_info": s["pickup_info"],
@@ -157,24 +263,21 @@ def api_upload():
     if not f or not f.filename:
         return error("Keine Datei")
     ext = Path(f.filename).suffix.lower()
-    if ext not in ALLOWED:
-        return error("Nur JPEG, TIFF oder PNG")
+    if not colorpipe.accepts(f.filename):
+        return error(f"Nur {colorpipe.formats_text()}")
     upload_id = secrets.token_hex(8)
     folder = c.paths.uploads / upload_id
     folder.mkdir(parents=True)
     original = folder / f"original{ext}"
     f.save(original)
     try:
-        img, icc = colorpipe.load(original)
-        width, height = img.size
-        img.thumbnail((PREVIEW_PX, PREVIEW_PX))
-        img = colorpipe.to_paper(img, icc, Paper(id="srgb", name="sRGB", roll_width_mm=0))  # for the screen
+        img, info = colorpipe.preview(original, PREVIEW_PX)
         img.save(folder / "preview.jpg", "JPEG", quality=85)
     except Exception as exc:  # broken file, CMYK without profile, ...
         shutil.rmtree(folder, ignore_errors=True)
-        return error(f"Bild nicht lesbar: {exc}")
-    meta = {"filename": Path(f.filename).name, "ext": ext, "width_px": width, "height_px": height,
-            "has_profile": bool(icc)}
+        return error(f"Bild nicht lesbar: {colorpipe.reason(exc)}")
+    meta = {"filename": Path(f.filename).name, "ext": ext, "width_px": info.width, "height_px": info.height,
+            "has_profile": info.has_profile, "color": info.color}
     (folder / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     return jsonify({"upload_id": upload_id, "preview_url": f"/uploads/{upload_id}/preview.jpg", **meta})
 
@@ -189,7 +292,11 @@ def upload_preview(upload_id):
 @app.post("/api/quote")
 def api_quote():
     body = request.get_json(silent=True) or {}
-    return jsonify(store.quote(cfg(), body.get("lines", []), body.get("shipping_id")))
+    benefit = None
+    if current_user():
+        with shop_db() as conn:
+            benefit = accounts.benefit_for(cfg(), conn, current_user())
+    return jsonify(store.quote(cfg(), body.get("lines", []), body.get("shipping_id"), benefit))
 
 
 @app.post("/api/checkout")
@@ -201,10 +308,14 @@ def api_checkout():
     conn = store.connect(c)
     try:
         order = store.create_order(c, conn, body.get("lines"), body.get("customer"), body.get("shipping_id"),
-                                   payment=payments.provider(c), pickup=body.get("pickup"))
+                                   payment=payments.provider(c), pickup=body.get("pickup"), user=current_user())
+        user = current_user()
+        if user and not user["address"]:             # first order: remember the address for the next one
+            accounts.update_profile(conn, user["id"], {**body["customer"], "name": user["name"]})
     finally:
         conn.close()
-    return jsonify({**order, "pay_url": payments.start(c, order)})
+    url = f"#/bestellung/{order['order_no']}/{order['token']}" if order["paid"] else payments.start(c, order)
+    return jsonify({**order, "pay_url": url})
 
 
 @app.post("/api/orders/<order_no>/pay")
@@ -259,12 +370,256 @@ def api_pickup_dates():
         conn.close()
 
 
-# ---------------------------------------------------------------- admin API (no login: local only!)
+# ---------------------------------------------------------------- accounts
+
+def _account(conn) -> dict:
+    user = current_user()
+    if user is None:
+        return {"user": None}
+    user = accounts.get(conn, user["id"])
+    return {"user": accounts.view(user), "benefit": accounts.benefit_for(cfg(), conn, user)}
+
+
+def _need_user():
+    if current_user() is None:
+        abort(401)
+    return current_user()
+
+
+@app.errorhandler(401)
+def not_logged_in(_exc):
+    return error("Bitte anmelden", 401)
+
+
+@app.get("/api/account")
+def api_account():
+    with shop_db() as conn:
+        return jsonify(_account(conn))
+
+
+def _too_often(what: str) -> bool:
+    """Counts this request; True once a network address did it more than MAX_PER_HOUR times."""
+    key, now = (what, request.remote_addr or "?"), time.time()
+    _asked[key] = [*(t for t in _asked.get(key, []) if t > now - 3600), now][-MAX_PER_HOUR - 1:]
+    return len(_asked[key]) > MAX_PER_HOUR
+
+
+def _confirm_tokens() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(app.config["SECRET_KEY"], salt="email-confirm")
+
+
+def _mail_confirmation(conn, user) -> None:
+    mailer.confirm(cfg(), conn, user, _confirm_tokens().dumps([user["id"], user["email"]]))
+
+
+@app.post("/api/account/register")
+def api_register():
+    if _too_often("register"):
+        return error("Zu viele neue Konten von dieser Adresse. Bitte später nochmals versuchen.", 429)
+    body = request.get_json(silent=True) or {}
+    with shop_db() as conn:
+        user = accounts.create(conn, body.get("email"), body.get("name"), str(body.get("password") or ""))
+        _mail_confirmation(conn, user)
+        _log_in(user)
+        return jsonify(_account(conn))
+
+
+@app.post("/api/account/confirm")
+def api_confirm():
+    """The link from the confirmation mail."""
+    try:
+        user_id, email = _confirm_tokens().loads(str((request.get_json(silent=True) or {}).get("token") or ""),
+                                                 max_age=CONFIRM_DAYS * 86400)
+    except (BadData, ValueError, TypeError):
+        return error("Dieser Link ist ungültig oder abgelaufen. Unter «Mein Konto» kannst du einen neuen verlangen.")
+    with shop_db() as conn:
+        accounts.confirm(conn, user_id, email)
+        g.pop("user", None)                          # read again: confirmed now
+        return jsonify(_account(conn))
+
+
+@app.post("/api/account/confirm/send")
+def api_confirm_send():
+    user = _need_user()
+    with shop_db() as conn:
+        if mailer.recent(conn, "confirm", user["email"]) >= 3:
+            return error("Wir haben dir schon mehrere E-Mails geschickt. Schau auch im Spam-Ordner nach.", 429)
+        _mail_confirmation(conn, user)
+    return jsonify({"ok": True, "test": mailer.status(cfg())["mode"] == "test"})
+
+
+@app.post("/api/account/forgot")
+def api_forgot():
+    """The answer is the same whether or not the account exists."""
+    if _too_often("forgot"):
+        return error("Zu viele Anfragen. Bitte später nochmals versuchen.", 429)
+    with shop_db() as conn:
+        accounts.forgot(cfg(), conn, (request.get_json(silent=True) or {}).get("email"))
+    return jsonify({"ok": True, "test": mailer.status(cfg())["mode"] == "test"})
+
+
+@app.post("/api/account/login")
+def api_login():
+    refused = _throttled(lambda: _account_login(request.get_json(silent=True) or {}))
+    if refused:
+        return refused
+    with shop_db() as conn:
+        return jsonify(_account(conn))
+
+
+@app.post("/api/account/set-password")
+def api_set_password():
+    """With a one-time link, mailed or from an admin (new account or forgotten password)."""
+    body = request.get_json(silent=True) or {}
+    with shop_db() as conn:
+        _log_in(accounts.use_link(conn, body.get("token"), body.get("password")))
+        return jsonify(_account(conn))
+
+
+@app.post("/api/account/password")
+def api_change_password():
+    body = request.get_json(silent=True) or {}
+    user = _need_user()
+    with shop_db() as conn:
+        accounts.change_password(conn, user, body.get("old"), body.get("new"))
+        _log_in(accounts.get(conn, user["id"]))      # this browser stays logged in, the others do not
+    return jsonify({"ok": True})
+
+
+@app.post("/api/account/profile")
+def api_profile():
+    user = _need_user()
+    with shop_db() as conn:
+        accounts.update_profile(conn, user["id"], request.get_json(silent=True) or {})
+        return jsonify(_account(conn))
+
+
+@app.get("/api/account/orders")
+def api_account_orders():
+    user = _need_user()
+    with shop_db() as conn:
+        return jsonify({"orders": accounts.orders(cfg(), conn, user["id"])})
+
+
+@app.post("/api/account/claim")
+def api_claim():
+    user, body = _need_user(), request.get_json(silent=True) or {}
+    with shop_db() as conn:
+        accounts.claim(conn, user["id"], str(body.get("order_no", "")), str(body.get("token", "")))
+    return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------- admin: people and benefits
+
+@app.get("/admin/personen")
+def admin_people():
+    return send_from_directory(app.static_folder, "personen.html")
+
+
+@app.get("/api/admin/me")
+def api_admin_me():
+    user = current_user()
+    return jsonify({"name": _admin_name(), "id": user["id"] if user else None, "open": _admin_open()})
+
+
+def _people(conn, **extra):
+    return jsonify({"users": accounts.admin_list(conn), "roles": accounts.ROLES,
+                    "benefits": accounts.benefits(conn), "open": _admin_open(),
+                    "sizes": store.settings(cfg(), with_prices=False)["sizes"], **extra})
+
+
+def _password_link(conn, user_id: int) -> str:
+    return f"{request.host_url}#/passwort/{accounts.new_link(conn, user_id)}"
+
+
+@app.get("/api/admin/users")
+def api_users():
+    with shop_db() as conn:
+        return _people(conn)
+
+
+@app.post("/api/admin/users")
+def api_user_new():
+    """Create an account for someone. The one-time link for the password goes out by e-mail; without
+    e-mails the answer has it, to pass on."""
+    body = request.get_json(silent=True) or {}
+    with shop_db() as conn:
+        user = accounts.create(conn, body.get("email"), body.get("name"), role=body.get("role") or "customer")
+        if mailer.active(cfg()):
+            accounts.invite(cfg(), conn, user)
+            return _people(conn, mailed=user["email"])
+        return _people(conn, link=_password_link(conn, user["id"]), link_for=user["name"])
+
+
+@app.post("/api/admin/users/<int:user_id>")
+def api_user_update(user_id):
+    with shop_db() as conn:
+        accounts.admin_update(conn, user_id, request.get_json(silent=True) or {}, _admin_name())
+        return _people(conn)
+
+
+@app.delete("/api/admin/users/<int:user_id>")
+def api_user_delete(user_id):
+    with shop_db() as conn:
+        accounts.admin_delete(conn, user_id, _admin_name())
+        return _people(conn)
+
+
+@app.post("/api/admin/users/<int:user_id>/link")
+def api_user_link(user_id):
+    with shop_db() as conn:
+        return _people(conn, link=_password_link(conn, user_id), link_for=accounts.get(conn, user_id)["name"])
+
+
+@app.post("/api/admin/benefits")
+def api_benefits():
+    with shop_db() as conn:
+        accounts.set_benefits(conn, request.get_json(silent=True) or {})
+        return _people(conn)
+
+
+# ---------------------------------------------------------------- admin: e-mails
+
+@app.get("/admin/emails")
+def admin_mails():
+    return send_from_directory(app.static_folder, "emails.html")
+
+
+@app.get("/api/admin/mails")
+def api_mails():
+    with shop_db() as conn:
+        return jsonify(mailer.overview(cfg(), conn))
+
+
+@app.post("/api/admin/mails/<int:mail_id>/retry")
+def api_mail_retry(mail_id):
+    with shop_db() as conn:
+        mailer.retry(cfg(), conn, mail_id)
+        return jsonify(mailer.overview(cfg(), conn))
+
+
+@app.post("/api/admin/mails/test")
+def api_mail_test():
+    """Send one mail right now, to see whether the settings work."""
+    c, to = cfg(), str((request.get_json(silent=True) or {}).get("to") or "").strip()
+    state = mailer.status(c)
+    if state["mode"] != "smtp":
+        return error(state["problem"] or "In config.toml ist unter [email] noch kein Mailserver eingetragen")
+    if not store.EMAIL.match(to):
+        return error("Bitte eine gültige E-Mail-Adresse angeben")
+    try:
+        mailer.send(c, to, "Test-E-Mail", "Diese E-Mail bestätigt, dass der Versand funktioniert.")
+    except Exception as exc:
+        return error(mailer.explain(exc), 502)
+    return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------- admin API
 
 @app.get("/api/admin/papers")
 def api_admin_papers_get():
     c = cfg()
-    return jsonify({"papers": store.shop_papers(c), "points": store.price_points(c),
+    return jsonify({"papers": store.shop_papers(c),
                     "sizes": store.settings(c, with_prices=False)["sizes"]})
 
 
@@ -272,7 +627,7 @@ def api_admin_papers_get():
 def api_admin_papers_set():
     c = cfg()
     papers = store.set_shop_papers(c, (request.get_json(silent=True) or {}).get("papers"))
-    return jsonify({"papers": papers, "points": store.price_points(c),
+    return jsonify({"papers": papers,
                     "sizes": store.settings(c, with_prices=False)["sizes"]})
 
 
@@ -281,7 +636,7 @@ def admin_paper_new():
     """Add a paper (it starts as «nur intern»; ICC profile and prices afterwards)."""
     pid = store.save_online_paper(cfg(), request.get_json(silent=True) or {})
     c = cfg()                                       # re-read: the new paper is in it now
-    return jsonify({"id": pid, "papers": store.shop_papers(c), "points": store.price_points(c),
+    return jsonify({"id": pid, "papers": store.shop_papers(c),
                     "sizes": store.settings(c, with_prices=False)["sizes"]})
 
 
@@ -290,7 +645,7 @@ def admin_paper_details(paper_id):
     """Change roll width, printer queues etc. of a paper added in the admin."""
     store.save_online_paper(cfg(), request.get_json(silent=True) or {}, paper_id)
     c = cfg()
-    return jsonify({"papers": store.shop_papers(c), "points": store.price_points(c),
+    return jsonify({"papers": store.shop_papers(c),
                     "sizes": store.settings(c, with_prices=False)["sizes"]})
 
 
@@ -304,7 +659,7 @@ def api_admin_icc_upload(paper_id):
     c = cfg()
     name = store.upload_icc(c, paper_id, f.read(colorpipe.MAX_PROFILE_BYTES + 1))
     c = cfg()
-    return jsonify({"name": name, "papers": store.shop_papers(c), "points": store.price_points(c),
+    return jsonify({"name": name, "papers": store.shop_papers(c),
                     "sizes": store.settings(c, with_prices=False)["sizes"]})
 
 
@@ -313,7 +668,7 @@ def api_admin_icc_remove(paper_id):
     c = cfg()
     store.remove_icc(c, paper_id)
     c = cfg()
-    return jsonify({"papers": store.shop_papers(c), "points": store.price_points(c),
+    return jsonify({"papers": store.shop_papers(c),
                     "sizes": store.settings(c, with_prices=False)["sizes"]})
 
 
@@ -330,6 +685,34 @@ def api_print_settings_set():
     except ValueError as exc:
         return error(str(exc))
     return jsonify(_print_settings(cfg()))
+
+
+@app.get("/api/admin/printer")
+def api_printer_get():
+    c = cfg()
+    return jsonify({"model": c.model.id, "models": printer_choices(CONFIG_PATH, c.raw)})
+
+
+@app.post("/api/admin/printer")
+def api_printer_set():
+    """Choose the printer model. Not while prints wait for a paper the other printer does not have."""
+    c, wanted = cfg(), str((request.get_json(silent=True) or {}).get("model") or "")
+    new = next((m for m in printer_choices(CONFIG_PATH, c.raw) if m["id"] == wanted), None)
+    if new is None:
+        return error("Unbekanntes Druckermodell")
+    if new["problem"]:
+        return error(new["problem"])
+    papers = load(CONFIG_PATH, model_id=wanted).papers
+    conn = db.connect(c.paths.db)
+    try:
+        waiting = [r[0] for r in conn.execute("SELECT DISTINCT paper_id FROM items WHERE status IN ('queued', 'station', 'batched', 'held')")]
+    finally:
+        conn.close()
+    missing = [c.papers[p].name if p in c.papers else p for p in waiting if p not in papers]
+    if missing:
+        return error(f"Es warten noch Drucke auf Papier, das {new['name']} nicht hat: {', '.join(missing)}. Zuerst drucken.", 409)
+    write_printer_choice(c, wanted)
+    return api_printer_get()
 
 
 def _print_settings(c) -> dict:
@@ -414,7 +797,8 @@ def _queue(c, conn) -> list[dict]:
                         " source_dpi, batch_id, note FROM items WHERE status != 'printed'"
                         + (f" OR order_id IN ({marks})" if active else "")
                         + " ORDER BY ingested_at DESC LIMIT 300", active).fetchall()
-    return [dict(r) for r in rows]
+    return [{**dict(r), "quality": quality.judge(c, r["source_dpi"], r["width_mm"], r["height_mm"])
+             if r["source_dpi"] else None} for r in rows]
 
 
 @app.get("/api/admin/orders")
@@ -454,9 +838,21 @@ def api_print_book():
     c = cfg()
     conn = db.connect(c.paths.db)
     try:
-        return jsonify({"months": stats.months(c, conn)})
+        months, others = stats.months(c, conn), print_costs.other_orders(conn)
     finally:
         conn.close()
+    sconn = store.connect(c)
+    try:
+        income = costs.revenue(sconn)
+        others = costs.other_income(c, sconn, others)
+    finally:
+        sconn.close()
+    out = []
+    for m in months:                                 # an event counts in the month of its last print
+        mine = [o for o in others if stats._month(o["at"]) == m["month"]]
+        out.append({**m, "income": income.get(m["month"]), "other_income_cents": sum(o["net_cents"] or 0 for o in mine),
+                    "other_expense_cents": sum(o["expense_cents"] for o in mine), "other_open": sum(o["net_cents"] is None for o in mine)})
+    return jsonify({"months": out})
 
 
 @app.get("/api/admin/print-book.csv")
@@ -482,7 +878,7 @@ def api_admin_status(order_no):
     to = (request.get_json(silent=True) or {}).get("status")
     conn = store.connect(c)
     try:
-        store.advance(conn, order_no, to)
+        store.advance(c, conn, order_no, to)
         return jsonify({"ok": True})
     finally:
         conn.close()
@@ -821,4 +1217,5 @@ def batch_file(name):
 def main() -> None:
     port = int(os.environ.get("PORT", "8600"))
     print(f"Shop:  http://127.0.0.1:{port}\nAdmin: http://127.0.0.1:{port}/admin")
+    mailer.start(cfg)
     app.run(host="127.0.0.1", port=port, debug=False)
