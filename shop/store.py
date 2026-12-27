@@ -23,7 +23,7 @@ from PIL import Image
 
 from autoprint import colorpipe
 from autoprint import db as print_db
-from autoprint import intake, manual, quality, stock
+from autoprint import intake, manual, media, quality, stock
 from autoprint import limits as print_limits
 from autoprint.config import ONLINE_PAPER_FIELDS, PAPER_ID, Config, read_online_papers, write_online_papers
 
@@ -319,7 +319,7 @@ def _shop_papers(cfg: Config) -> list[dict]:
                     "roll_width_mm": paper.roll_width_mm, "roll": paper.roll, "source": paper.source,
                     "intent": paper.intent,
                     "queues": {k: getattr(paper, k) for k in QUEUE_FIELDS},
-                    "icc": _icc_info(cfg, paper)})
+                    "icc": _icc_info(cfg, paper), "media": media.info(cfg, paper.id)})
     return out
 
 
@@ -365,6 +365,28 @@ def upload_icc(cfg: Config, paper_id: str, data: bytes) -> str:
     tmp.write_bytes(data)
     os.replace(tmp, cfg.paths.profiles / f"{paper_id}.icc")
     return name
+
+
+def save_media(cfg: Config, paper_id: str, data: dict) -> None:
+    """Paper properties (weight, thickness, media type …), see autoprint/media.py."""
+    _media(cfg, paper_id, media.save, data)
+
+
+def save_media_file(cfg: Config, paper_id: str, name: str, content: bytes) -> None:
+    _media(cfg, paper_id, media.save_file, name, content)
+
+
+def remove_media_file(cfg: Config, paper_id: str) -> None:
+    _media(cfg, paper_id, media.remove_file)
+
+
+def _media(cfg: Config, paper_id: str, action, *args) -> None:
+    if paper_id not in cfg.papers:
+        raise ShopError("Unbekanntes Papier")
+    try:
+        action(cfg, paper_id, *args)
+    except ValueError as exc:
+        raise ShopError(str(exc)) from None
 
 
 def remove_icc(cfg: Config, paper_id: str) -> None:

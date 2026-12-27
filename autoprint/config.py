@@ -8,7 +8,7 @@ import re
 import tomllib
 from dataclasses import dataclass, field, fields
 
-from . import limits
+from . import limits, media
 from .printers import REPO_PRINTERS, PrinterModel, PrinterModelError, available, load_model
 from pathlib import Path
 
@@ -27,6 +27,7 @@ class Paper:
     windows_queue_sheet_borderless: str = ""  # single sheet, borderless
     description: str = ""      # shown in the shop
     intern: bool = False       # not sold in the shop, only for events («Anlässe»); the admin can change it
+    media: dict = field(default_factory=dict)  # weight, thickness, media type … (media.py), set in the admin
     source: str = "papers.toml"  # or "online": added in the admin (steuerung/papiere.json)
 
     @property
@@ -235,6 +236,9 @@ def load(config_path: str | Path = "config.toml", papers_path: str | Path | None
         if uploaded.is_file():
             paper.icc = str(uploaded)
         papers[pid] = paper
+    for pid, values in media.read(paths.control).items():
+        if pid in papers:
+            papers[pid].media = media.usable(pid, values)
 
     known = {f.name for f in fields(Triggers)}
     raw_triggers = raw.get("triggers", {})

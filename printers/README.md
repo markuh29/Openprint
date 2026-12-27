@@ -69,6 +69,16 @@ eingestellten Modells.
    ]
    ```
 
+   Optional, für die Papiereigenschaften im Admin:
+
+   ```toml
+   [media]
+   file_ext = ".am1x"                  # Mediendateien der Papierhersteller; weglassen = keine
+   file_tool = "Media Configuration Tool"   # Programm, das sie auf dem Drucker installiert
+   foreign_file = 'pro-?1100'          # Regex: der Dateiname nennt ein anderes Modell (Warnung)
+   types = ["Heavyweight Photo Paper"] # Medientypen im Treiber, als Vorschläge
+   ```
+
 3. `papers.toml` mit mindestens einem Papier (`name`, `roll_width_mm`, optional `icc`,
    `intent`, `bpc`, `windows_queue`, `windows_queue_sheet`, `windows_queue_borderless`,
    `windows_queue_sheet_borderless`, `description`, `intern` = nur für Anlässe, nicht im Shop). Die Rollenbreite muss in den Bereich aus

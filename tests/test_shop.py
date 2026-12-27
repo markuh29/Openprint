@@ -383,6 +383,54 @@ class ShopApiTests(unittest.TestCase):
         r = self.app.delete("/api/admin/papers/canon-pro-luster/icc")
         self.assertIsNone(next(p for p in r.json["papers"] if p["id"] == "canon-pro-luster")["icc"])
 
+    def test_paper_properties(self):
+        from autoprint.config import load
+        base = "/api/admin/papers/canon-pro-luster"
+        paper = lambda: next(p for p in self.app.get("/api/admin/papers").json["papers"] if p["id"] == "canon-pro-luster")  # noqa: E731
+        put = lambda **values: self.app.put(f"{base}/media", json=values)  # noqa: E731
+        send = lambda name, data=b"ZZZZ": self.app.post(  # noqa: E731
+            f"{base}/media-file", data={"file": (io.BytesIO(data), name)}, content_type="multipart/form-data")
+        self.assertEqual(paper()["media"], {"values": {}, "file": None, "summary": ""})
+        self.assertEqual(self.app.get("/api/admin/papers").json["media"]["ext"], ".am1x")
+
+        r = put(weight_gsm="260", thickness_mm="0,261", media_type="Canon Photo Paper Pro Luster", black_ink="PBK",
+                cut="auto", core="3", drying_min="", note=" ok ", other="x")
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual(paper()["media"]["values"], {
+            "weight_gsm": 260, "thickness_mm": 0.261, "media_type": "Canon Photo Paper Pro Luster",
+            "black_ink": "PBK", "cut": "auto", "core": "3", "note": "ok"})
+        self.assertTrue(paper()["media"]["summary"].startswith("260 g/m² · 0.261 mm · "))
+        for bad in ({"thickness_mm": "261"}, {"weight_gsm": "schwer"}, {"weight_gsm": "nan"}, {"cut": "laser"}):
+            self.assertEqual(put(**bad).status_code, 400, bad)
+        self.assertEqual(self.app.put(f"{base}/media", json=[1]).status_code, 400)
+        self.assertEqual(self.app.put("/api/admin/papers/gibts-nicht/media", json={}).status_code, 400)
+        self.assertEqual(paper()["media"]["values"]["weight_gsm"], 260)      # refused values change nothing
+
+        self.assertEqual(self.app.get(f"{base}/media-file").status_code, 404)
+        self.assertIn(".am1x", send("profil.icc").json["error"])
+        self.assertIn("leer", send("x.am1x", b"").json["error"])
+        self.assertTrue(send("HFA_CanPro1100_PK_FAPearl.am1x").json["media"]["file"]["foreign"])
+        r = send("HFA_CanPro2600_PK_FAPearl.am1x")
+        self.assertEqual((r.json["media"]["file"]["name"], r.json["media"]["file"]["foreign"]),
+                         ("HFA_CanPro2600_PK_FAPearl.am1x", False))
+        self.assertTrue((self.dir / "data" / "profile" / "canon-pro-luster.am1x").is_file())
+        r = self.app.get(f"{base}/media-file")
+        self.assertEqual(r.data, b"ZZZZ")
+        self.assertIn("HFA_CanPro2600_PK_FAPearl.am1x", r.headers["Content-Disposition"])
+        r.close()
+        put(weight_gsm=250)                                                  # keeps the file, drops emptied values
+        self.assertEqual(paper()["media"]["values"], {"weight_gsm": 250})
+        self.assertIsNotNone(paper()["media"]["file"])
+        self.assertIsNone(self.app.delete(f"{base}/media-file").json["media"]["file"])
+        self.assertEqual(paper()["media"]["values"], {"weight_gsm": 250})
+
+        path = self.dir / "data" / "steuerung" / "papiereigenschaften.json"
+        path.write_text('{"canon-pro-luster": {"weight_gsm": "x"}}', encoding="utf-8")   # edited by hand
+        self.assertEqual(load(self.dir / "config.toml").paper("canon-pro-luster").media, {})
+        path.write_text("{kaputt", encoding="utf-8")
+        self.assertEqual(paper()["media"]["values"], {})
+        self.assertEqual(put(weight_gsm=250).status_code, 400)               # never overwrites a broken file
+
     def test_prices_for_any_size(self):
         from autoprint.config import load
         from shop import store

@@ -41,6 +41,36 @@ tanks = [
   { name = "PFI-3700", ml = 700, chf = 280 },
 ]
 
+[media]
+# Papiereigenschaften (Admin «Papier & Lager»). .am1x = Mediendatei der Papierhersteller; sie wird mit
+# dem Media Configuration Tool von Canon auf dem Drucker installiert. Eine Datei gilt nur für ihr Modell.
+file_ext = ".am1x"
+file_tool = "Media Configuration Tool"
+foreign_file = '^(?!.*2600).*pro[-_ ]?\d{3,4}'     # Dateiname nennt ein anderes Modell, z. B. CanPro1100
+# Medientypen im Treiber (Auswahl), aus Canons «Paper Settings List (Roll Paper)» für den PRO-2600.
+types = [
+  "Canon Photo Paper Pro Luster",
+  "Canon Photo Paper Pro Platinum",
+  "Canon Premium RC Photo Luster",
+  "Lightweight Photo Paper",
+  "Heavyweight Photo Paper",
+  "Baryta Photo Paper",
+  "Fine Art Photo",
+  "Fine Art Heavyweight Photo",
+  "Fine Art Textured",
+  "Heavyweight Fine Art Paper",
+  "Extra Heavyweight Fine Art Paper",
+  "Highest Density Fine Art Paper",
+  "Japanese Paper Washi",
+  "Canvas",
+  "Canvas Matte",
+  "Lightweight Coated Paper",
+  "Heavyweight Coated Paper",
+  "Special 1",
+  "Special 2",
+  "Special 3",
+]
+
 [sheets]
 # Einzelblätter (oberer Einzug), nur für «Manuell drucken» am Druck-PC. Ränder: was der Drucker auf
 # einem Einzelblatt nicht bedrucken kann (alle Werte prüfen). Hochformat, die kurze Seite voran.

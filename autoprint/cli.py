@@ -11,7 +11,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from . import cleanup, db, planner, printers, render, runner
+from . import cleanup, db, media, planner, printers, render, runner
 from .config import load
 
 
@@ -200,6 +200,11 @@ def cmd_papers(cfg, conn, args) -> int:
         ok = "" if not p.icc or Path(p.icc).is_file() else "  FEHLT!"
         size = f"{p.roll_width_mm:g} mm" if p.roll else "nur Blatt"
         print(f"{p.id:<24} {p.name:<34} {size}  {icc}{ok}" + ("  (online angelegt)" if p.source == "online" else ""))
+        about = media.info(cfg, p.id)
+        if about["summary"]:
+            print(f"{'':<24} {about['summary']}")
+        if about["file"]:
+            print(f"{'':<24} Mediendatei: {media.file_path(cfg, p.id)}")
     return 0
 
 

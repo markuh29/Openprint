@@ -179,6 +179,12 @@ textarea { resize: vertical; }
 .paper-row textarea, .paper-row > span { grid-column: 1 / -1; }
 .icc-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
 .icc-row label.link { cursor: pointer; }
+.media-box { grid-column: 1 / -1; }
+.media-box summary { cursor: pointer; }
+.media-box p { margin: 8px 0; }
+.media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin: 10px 0; }
+.media-grid .wide { grid-column: 1 / -1; }
+.media-grid input, .media-grid select, .media-grid textarea { width: 100%; }
 .plan-settings { margin: 12px 0; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; background: var(--card); }
 .plan-settings summary { cursor: pointer; font-weight: 600; }
 .forecast { margin-top: 8px; font-size: 13px; border-collapse: collapse; }

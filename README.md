@@ -250,6 +250,12 @@ Abgeschlossen, Personen und E-Mails
 - **ICC-Profile hochladen:** pro Papier im Bereich «Papiere im Shop». Angenommen werden nur
   RGB-Druckerprofile (.icc/.icm). Sie landen auf Drive in `profile/<papier>.icc` und haben Vorrang
   vor `papers.toml`; der Drucker-PC rechnet ab dem nächsten Lauf damit um.
+- **Papiereigenschaften:** pro Papier Gewicht, Dicke, Medientyp im Treiber, Schwarztinte, Trocknungszeit, Schnitt,
+  Rollenkern und eine Notiz (`steuerung/papiereigenschaften.json`), dazu die Mediendatei des Papierherstellers
+  (Canon: `.am1x`, liegt als `profile/<papier>.am1x`). Das ist zum Nachschlagen beim Einrichten: OpenPrint schickt nichts
+  davon an den Drucker. Die `.am1x`-Datei ist ein geschlossenes Canon-Format, OpenPrint liest keine Werte daraus;
+  installiert wird sie mit Canons Media Configuration Tool. Sie gilt nur für ihr Druckermodell (eine Datei für den
+  PRO-1100 passt nicht); nennt der Dateiname ein anderes Modell, warnt der Admin.
 - **Sortierliste** pro Batch: Ein Batch mischt Drucke verschiedener Bestellungen. Die Liste zeigt,
   welche Drucke zu welcher Bestellung gehören und ob die Bestellung danach komplett ist.
   Auf dem Bogen steht unter jedem Druck, ausserhalb der Schnittmarken:
@@ -389,7 +395,7 @@ Alles Geteilte liegt auf Google Drive (`shared_dir`):
 | `rejected/` | abgelehnte Bestellungen mit Grund |
 | `status/` | `status.txt` und `letzter_batch.png`, nach jedem Lauf neu, vom Handy lesbar |
 | `steuerung/` | vom Admin: «Jetzt drucken», «sofort drucken», Termin-Druckfile, Nachdrucke, Einstellungen der Druckplanung |
-| `profile/` | im Admin hochgeladene ICC-Profile |
+| `profile/` | im Admin hochgeladene ICC-Profile und Mediendateien (`.am1x`) |
 | `backup/` | Kopie der Datenbank nach jedem Lauf |
 
 **Lokal** auf dem Drucker-PC bleiben nur Datenbank, Sperre, Log und Zwischendateien
@@ -747,6 +753,7 @@ autoprint/manual.py     Anlässe: Fotos, Rollen-Pool, Einzelblätter, Freigaben,
 autoprint/stock.py      Papierlager: Restlänge der Rollen, Einzelblätter, Reserve
 autoprint/costs.py      Einkäufe, Kosten pro Druck und pro Bogen
 autoprint/limits.py     Obergrenze der Druckgrösse pro Papier
+autoprint/media.py      Papiereigenschaften und Mediendateien (.am1x)
 autoprint/db.py         SQLite
 shop/app.py             Shop und Admin (Flask): Seiten und API
 shop/store.py           Preise, Warenkorb-Prüfung, Bestellungen, Übergabe an die Inbox

@@ -99,6 +99,9 @@ Paper cost on a roll = (print + gutter) / fill, capped at printing alone; `fills
 - `papers.toml`: the papers.
 - `[ink]` in `printer.toml`: guide values (`ml_a4`, `tanks`) until there are own ones; own values in meta `ink_use:<model>`, price order purchases → own → guide (`costs.ink_price`).
 - `profiles/`: ICC profiles.
+- `[media]` in `printer.toml`: what the paper properties offer (file extension, driver media types).
+
+**Paper properties** (`autoprint/media.py`, `Paper.media`): weight, thickness, media type, drying, cutter … per paper in `steuerung/papiereigenschaften.json` (written only by the admin), plus the maker's media file `profile/<paper>.am1x`. A record only: nothing goes to the printer and `.am1x` is opaque (never parsed).
 
 `config.toml` selects the model with `printer_model`; the admin's choice in `steuerung/drucker.json` wins (`config.read_printer_choice`, falls back to config.toml if unusable; `/api/admin/printer`). `config.toml` `[layout]` overrides the model's values. `autoprint/printers.py` loads models; the core must stay printer-agnostic.
 

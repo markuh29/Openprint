@@ -11,6 +11,7 @@ See printers/README.md for adding a printer.
 """
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,6 +67,15 @@ class Ink:
 
 
 @dataclass
+class Media:
+    """What the paper properties (media.py) offer for this printer."""
+    file_ext: str = ""                               # media files of the paper makers, e.g. ".am1x"; "" = none
+    file_tool: str = ""                              # the program that installs them on the printer
+    foreign_file: str = ""                           # regex: the file name says it is for another model
+    types: list = field(default_factory=list)        # media types of the driver, as suggestions
+
+
+@dataclass
 class PrinterModel:
     id: str
     name: str
@@ -81,6 +91,7 @@ class PrinterModel:
     sheets: Sheets | None = None         # [sheets] in printer.toml: the printer takes single sheets
     borderless_roll_widths_mm: list = field(default_factory=list)   # roll widths it prints borderless
     ink: Ink = field(default_factory=Ink)                           # [ink] in printer.toml
+    media: Media = field(default_factory=Media)                     # [media] in printer.toml
 
     @property
     def papers_file(self) -> Path:
@@ -108,11 +119,13 @@ def load_model(model_id: str, search: list[Path]) -> PrinterModel:
         raise PrinterModelError(f"{folder.name}/printer.toml [layout]: unbekannt {', '.join(sorted(unknown))}")
     model = PrinterModel(id=model_id, folder=folder, layout=layout,
                          **{k: v for k, v in p.items() if k in PrinterModel.__dataclass_fields__
-                            and k not in ("id", "folder", "layout", "sheets", "ink")})
+                            and k not in ("id", "folder", "layout", "sheets", "ink", "media")})
     if "sheets" in raw:
         model.sheets = _load_sheets(folder.name, raw["sheets"])
     if "ink" in raw:
         model.ink = _load_ink(folder.name, raw["ink"])
+    if "media" in raw:
+        model.media = _load_media(folder.name, raw["media"])
     if not model.name:
         raise PrinterModelError(f"{folder.name}/printer.toml: name fehlt")
     if model.color_space not in SUPPORTED_COLOR_SPACES:
@@ -135,6 +148,19 @@ def _load_ink(folder: str, raw: dict) -> Ink:
     if (ink.ml_a4 is not None and not 0 <= ink.ml_a4 <= 50) or any(not (t["ml"] > 0 and t["chf"] >= 0) for t in tanks):
         raise PrinterModelError(f"{folder}/printer.toml [ink]: Werte ausserhalb der Grenzen")
     return ink
+
+
+def _load_media(folder: str, raw: dict) -> Media:
+    try:
+        media = Media(**raw)
+        re.compile(media.foreign_file)
+    except (TypeError, re.error) as exc:
+        raise PrinterModelError(f"{folder}/printer.toml [media]: {exc}") from None
+    if media.file_ext and not re.fullmatch(r"\.[a-z0-9]{2,8}", media.file_ext):
+        raise PrinterModelError(f"{folder}/printer.toml [media]: file_ext z. B. \".am1x\"")
+    if not isinstance(media.types, list) or not all(isinstance(t, str) for t in media.types):
+        raise PrinterModelError(f"{folder}/printer.toml [media]: types muss eine Liste von Namen sein")
+    return media
 
 
 def _load_sheets(folder: str, raw: dict) -> Sheets:

@@ -27,7 +27,7 @@ from flask import Flask, Response, abort, g, jsonify, redirect, request, send_fi
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from autoprint import backends, colorpipe, db, intake, limits, planner, quality, render, runner, stats  # noqa: E402
+from autoprint import backends, colorpipe, db, intake, limits, media, planner, quality, render, runner, stats  # noqa: E402
 from autoprint import costs as print_costs  # noqa: E402
 from autoprint.config import Layout, Triggers, load, printer_choices, write_printer_choice, write_trigger_overrides  # noqa: E402
 
@@ -619,8 +619,10 @@ def api_mail_test():
 @app.get("/api/admin/papers")
 def api_admin_papers_get():
     c = cfg()
+    m = c.model.media
     return jsonify({"papers": store.shop_papers(c),
-                    "sizes": store.settings(c, with_prices=False)["sizes"]})
+                    "sizes": store.settings(c, with_prices=False)["sizes"],
+                    "media": {"ext": m.file_ext, "tool": m.file_tool, "types": m.types}})
 
 
 @app.post("/api/admin/papers")
@@ -670,6 +672,42 @@ def api_admin_icc_remove(paper_id):
     c = cfg()
     return jsonify({"papers": store.shop_papers(c),
                     "sizes": store.settings(c, with_prices=False)["sizes"]})
+
+
+def _paper_media(paper_id: str):
+    return jsonify({"media": media.info(cfg(), paper_id)})      # re-read: with the change
+
+
+@app.put("/api/admin/papers/<paper_id>/media")
+def api_admin_media_set(paper_id):
+    """Paper properties: weight, thickness, media type … (a record, see autoprint/media.py)."""
+    store.save_media(cfg(), paper_id, request.get_json(silent=True))
+    return _paper_media(paper_id)
+
+
+@app.post("/api/admin/papers/<paper_id>/media-file")
+def api_admin_media_file_upload(paper_id):
+    f = request.files.get("file")
+    if not f:
+        return error("Keine Datei")
+    store.save_media_file(cfg(), paper_id, f.filename or "", f.read(media.MAX_FILE_BYTES + 1))
+    return _paper_media(paper_id)
+
+
+@app.get("/api/admin/papers/<paper_id>/media-file")
+def api_admin_media_file_get(paper_id):
+    c = cfg()
+    path = media.file_path(c, paper_id) if paper_id in c.papers else None
+    if path is None:
+        return error("Keine Mediendatei", 404)
+    return send_file(path, mimetype="application/octet-stream", as_attachment=True,
+                     download_name=media.info(c, paper_id)["file"]["name"])
+
+
+@app.delete("/api/admin/papers/<paper_id>/media-file")
+def api_admin_media_file_remove(paper_id):
+    store.remove_media_file(cfg(), paper_id)
+    return _paper_media(paper_id)
 
 
 @app.get("/api/admin/print-settings")

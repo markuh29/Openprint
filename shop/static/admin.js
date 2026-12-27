@@ -515,10 +515,12 @@ function showPapers({ papers, sizes }) {
         <label class="link">${p.icc ? 'ersetzen' : 'hochladen'}<input type="file" accept=".icc,.icm" data-icc="${esc(p.id)}" hidden></label>
         ${p.icc && p.icc.source === 'upload' ? `<button type="button" class="link" data-icc-remove="${esc(p.id)}">entfernen</button>` : ''}
       </div>
+      ${mediaBox(p)}
       <span class="muted small">${esc(p.id)} · ${p.roll ? `Rolle ${p.roll_width_mm} mm` : 'nur Einzelblätter'}
         ${p.source === 'online' ? ` · online angelegt · <button type="button" class="link" data-edit-paper="${esc(p.id)}">Art, Breite, Warteschlangen ändern</button>` : ''}</span>
     </div>`).join('');
   paperData = papers;
+  for (const box of $('paperList').querySelectorAll('.media-box')) bindMedia(box);
   for (const b of $('paperList').querySelectorAll('[data-edit-paper]')) b.onclick = () => editPaper(b.dataset.editPaper);
   for (const input of $('paperList').querySelectorAll('[data-icc]')) {
     input.onchange = async () => {
@@ -543,7 +545,84 @@ function showPapers({ papers, sizes }) {
   }
 }
 
-async function loadPapers() { showPapers(await api('/api/admin/papers')); }
+async function loadPapers() {
+  const data = await api('/api/admin/papers');
+  mediaOptions = data.media;
+  showPapers(data);
+}
+
+// ---------- paper properties (a record for the printer's set-up, see autoprint/media.py) ----------
+// Saved on their own: unsaved changes in the rest of the list stay.
+let mediaOptions = { ext: '', tool: '', types: [] };
+const MEDIA_CHOICES = {
+  black_ink: [['', '–'], ['PBK', 'Photo Black (PBK)'], ['MBK', 'Matte Black (MBK)']],
+  cut: [['', '–'], ['auto', 'automatisch'], ['eject', 'erst auf Knopfdruck am Drucker'], ['user', 'von Hand (Messer aus)']],
+  core: [['', '–'], ['2', '2 Zoll'], ['3', '3 Zoll']],
+};
+function mediaBox(p, open = false) {
+  const { values: v, file, summary } = p.media;
+  const num = (k, label, attrs) => `<label class="field">${label}<input data-m="${k}" type="number" ${attrs} value="${v[k] ?? ''}"></label>`;
+  const sel = (k, label) => `<label class="field">${label}<select data-m="${k}">${MEDIA_CHOICES[k].map(([id, name]) =>
+    `<option value="${id}" ${id === (v[k] || '') ? 'selected' : ''}>${name}</option>`).join('')}</select></label>`;
+  const url = `/api/admin/papers/${encodeURIComponent(p.id)}/media-file`;
+  const { ext, tool, types } = mediaOptions;
+  return `<details class="media-box small" ${open ? 'open' : ''}>
+    <summary>Papiereigenschaften <span class="muted">${esc(summary) || 'noch nicht erfasst'}${file ? ` · ${esc(ext)} vorhanden` : ''}</span></summary>
+    <div class="media-grid">
+      ${num('weight_gsm', 'Gewicht (g/m²)', 'min="20" max="2000" step="1"')}
+      ${num('thickness_mm', 'Dicke (mm)', 'min="0.02" max="3" step="0.001"')}
+      ${num('drying_min', 'Trocknungszeit (Minuten)', 'min="0" max="1440" step="0.5"')}
+      ${sel('black_ink', 'Schwarztinte')}${sel('cut', 'Schnitt')}${p.roll ? sel('core', 'Rollenkern') : ''}
+      <label class="field wide">Medientyp im Treiber<input data-m="media_type" maxlength="80" list="types-${esc(p.id)}" value="${esc(v.media_type || '')}"></label>
+      <datalist id="types-${esc(p.id)}">${types.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
+      <label class="field wide">Notiz<textarea data-m="note" rows="2" maxlength="500">${esc(v.note || '')}</textarea></label>
+    </div>
+    ${ext ? `<div class="icc-row"><span>Mediendatei (${esc(ext)}): ${file
+      ? `<a href="${url}" download>${esc(file.name)}</a> <span class="muted">(${file.kb} KB)</span>` : '<span class="muted">keine</span>'}</span>
+      <label class="link">${file ? 'ersetzen' : 'hochladen'}<input type="file" accept="${esc(ext)}" data-media-file hidden></label>
+      ${file ? '<button type="button" class="link" data-media-remove>entfernen</button>' : ''}</div>
+      ${file && file.foreign ? '<p class="warn">Der Dateiname nennt ein anderes Druckermodell. Mediendateien gelten nur für ihr Modell: beim Papierhersteller die passende Datei holen.</p>' : ''}` : ''}
+    <p class="muted">Nur zum Nachschlagen: Am Drucker ändert sich dadurch nichts. Die Werte stellt ihr im Treiber
+      ${ext ? `und am Drucker ein, die ${esc(ext)}-Datei installiert ihr mit dem ${esc(tool)}.` : 'und am Drucker ein.'}</p>
+    <div class="buttons"><button type="button" class="btn" data-media-save>Eigenschaften speichern</button><span class="media-msg" role="status"></span></div>
+  </details>`;
+}
+function bindMedia(box) {
+  const id = box.closest('.paper-row').dataset.id;
+  const url = `/api/admin/papers/${encodeURIComponent(id)}`;
+  const typed = () => Object.fromEntries([...box.querySelectorAll('[data-m]')].map((el) => [el.dataset.m, el.value]));
+  const send = async (path, options, done, keep) => {
+    const inputs = typed();
+    let msg = box.querySelector('.media-msg');
+    try {
+      const r = await fetch(url + path, options);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      const p = paperData.find((x) => x.id === id);
+      p.media = data.media;
+      box.outerHTML = mediaBox(p, true);
+      box = document.querySelector(`.paper-row[data-id="${CSS.escape(id)}"] .media-box`);
+      if (keep) for (const el of box.querySelectorAll('[data-m]')) el.value = inputs[el.dataset.m];   // not saved yet
+      bindMedia(box);
+      msg = box.querySelector('.media-msg');
+      msg.className = 'media-msg q-good'; msg.textContent = done;
+    } catch (err) { msg.className = 'media-msg warn'; msg.textContent = err.message; }
+  };
+  box.querySelector('[data-media-save]').onclick = () => {
+    if (box.querySelector('[data-m]:invalid')) { box.querySelector('[data-m]:invalid').reportValidity(); return; }
+    send('/media', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(typed()) }, 'Gespeichert.');
+  };
+  const file = box.querySelector('[data-media-file]');
+  if (file) file.onchange = () => {
+    const fd = new FormData();
+    fd.append('file', file.files[0]);
+    send('/media-file', { method: 'POST', body: fd }, 'Mediendatei gespeichert.', true);
+  };
+  const remove = box.querySelector('[data-media-remove]');
+  if (remove) remove.onclick = () => {
+    if (confirm('Mediendatei entfernen?')) send('/media-file', { method: 'DELETE' }, 'Mediendatei entfernt.', true);
+  };
+}
 
 // ---------- add a paper (or change one added here) ----------
 let paperData = [], editingPaper = null;
