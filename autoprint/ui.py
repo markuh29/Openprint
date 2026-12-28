@@ -44,6 +44,7 @@ PAGE = Path(__file__).with_name("ui.html")
 STATION_PAGE = Path(__file__).with_name("station.html")
 INGEST_PAGE = Path(__file__).with_name("einlesen.html")
 LOGO = ROOT / "shop" / "static" / "logo-mark.png"
+SMALL_CSS = Path(__file__).with_name("klein.css")
 LAGER_JS = ROOT / "shop" / "static" / "lager.js"    # the stock panel, shared with the admin
 CROP_JS = ROOT / "shop" / "static" / "crop.js"      # crop editor, shared with the events page
 # The scheduler runs every 15 minutes; much longer without a run means it is not running.
@@ -488,6 +489,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(CROP_JS, "text/javascript; charset=utf-8")
             if parts == ["lager.js"]:
                 return self._file(LAGER_JS, "text/javascript; charset=utf-8")
+            if parts == ["klein.css"]:                      # small screens, shared by the three pages
+                return self._file(SMALL_CSS, "text/css; charset=utf-8")
             if parts == ["login"]:
                 return self._html(LOGIN_PAGE)
             if parts == ["logo.png"]:

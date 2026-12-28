@@ -624,6 +624,52 @@ function bindMedia(box) {
   };
 }
 
+// ---------- papers of the makers to choose from (autoprint/catalog.py) ----------
+async function loadCatalog() { showCatalog((await api('/api/admin/papers/catalog')).papers); }
+function showCatalog(papers) {
+  renderStock.catalog = { papers, add: async (id, width) => (await addFromCatalog([{ id, roll_width_mm: width }])).ids[0] };
+  $('stockPanel').stock?.papers();                      // the purchase form lists them as well
+  const brands = [...new Set(papers.map((p) => p.brand))];
+  $('catalogList').innerHTML = brands.map((brand) => `<h3>${esc(brand)}</h3>${papers.filter((p) => p.brand === brand).map((p) => {
+    const left = p.widths.filter((w) => !p.have.includes(w) || p.fill.includes(w));
+    const label = (w) => (w ? `Rolle ${w} mm` : 'nur Einzelblätter') + (p.fill.includes(w) ? ' · Fehlendes ergänzen' : '');
+    const about = `${p.weight_gsm} g/m² · ${p.thickness_mm} mm · ${p.surface} · ${p.material}${p.icc ? ' · ICC-Profil dabei' : ''}`;
+    return `<div class="catalog-row" data-id="${esc(p.id)}" data-find="${esc(`${p.name} ${about}`.toLowerCase())}">
+      <label><input type="checkbox" ${left.length ? '' : 'disabled'}> <span><strong>${esc(p.name)}</strong>${p.have.length ? ' <span class="q-good">angelegt</span>' : ''}<br><span class="muted">${esc(about)}</span></span></label>
+      ${left.length ? `<select aria-label="${esc(p.name)}: Rolle oder Blatt">${left.map((w) => `<option value="${w}">${label(w)}</option>`).join('')}</select>` : ''}</div>`;
+  }).join('')}`).join('');
+  catalogCount();
+}
+function catalogCount() {
+  const n = $('catalogList').querySelectorAll('input:checked').length;
+  $('catalogAdd').disabled = !n;
+  $('catalogAdd').textContent = n ? `${n} ${n === 1 ? 'Papier' : 'Papiere'} anlegen` : 'Papiere anlegen';
+}
+async function addFromCatalog(papers) {
+  const data = await api('/api/admin/papers/catalog', { papers });
+  showPapers(data);
+  showCatalog(data.catalog);
+  return data;
+}
+$('catalogList').onchange = catalogCount;
+$('catalogFind').oninput = () => {
+  const words = $('catalogFind').value.toLowerCase().split(/\s+/).filter(Boolean);
+  for (const row of $('catalogList').querySelectorAll('.catalog-row')) row.hidden = !words.every((w) => row.dataset.find.includes(w));
+};
+$('catalogAdd').onclick = async () => {
+  const papers = [...$('catalogList').querySelectorAll('.catalog-row')].filter((r) => r.querySelector('input').checked)
+    .map((r) => ({ id: r.dataset.id, roll_width_mm: r.querySelector('select').value }));
+  const msg = $('catalogMsg');
+  try {
+    const { ids } = await addFromCatalog(papers);
+    msg.className = 'small q-good';
+    msg.textContent = `${ids.length} ${ids.length === 1 ? 'Papier' : 'Papiere'} übernommen (neue sind «nur intern»). Jetzt den Einkauf im «Lager» erfassen.`;
+    loadStock();
+  } catch (err) { msg.className = 'small warn'; msg.textContent = err.message; }
+  msg.hidden = false;
+};
+loadCatalog();
+
 // ---------- add a paper (or change one added here) ----------
 let paperData = [], editingPaper = null;
 const QUEUES = ['windows_queue', 'windows_queue_borderless', 'windows_queue_sheet', 'windows_queue_sheet_borderless'];

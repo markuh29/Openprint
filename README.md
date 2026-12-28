@@ -258,6 +258,16 @@ Abgeschlossen, Personen und E-Mails
 - **ICC-Profile hochladen:** pro Papier im Bereich «Papiere im Shop». Angenommen werden nur
   RGB-Druckerprofile (.icc/.icm). Sie landen auf Drive in `profile/<papier>.icc` und haben Vorrang
   vor `papers.toml`; der Drucker-PC rechnet ab dem nächsten Lauf damit um.
+- **Papierkatalog:** «Papier & Lager» → «Aus dem Katalog» enthält alle Photo-Rag-Papiere von Hahnemühle und die Reihe
+  Ilford Galerie mit Gewicht, Dicke und Oberfläche (`printers/papierkatalog.toml`, Herstellerangaben Dezember 2026).
+  Ausgewählte Papiere werden angelegt («nur intern») und stehen dann im Lager, für Anlässe und mit Preisen im Shop bereit.
+  Beim «Einkauf erfassen» lassen sich Katalogpapiere direkt wählen; sie werden dabei angelegt. Für den Weg `windows`
+  braucht jedes Papier noch seine Druckerwarteschlange.
+- **ICC-Profile der Hersteller:** `tools/profile_holen.py` lädt die Profile und `.am1x`-Dateien von Hahnemühle und
+  Ilford für den PRO-2600 nach `profile/hersteller/` (rund 190 MB, nur Fehlendes). Beim Anlegen aus dem Katalog bekommt
+  das Papier sie automatisch, samt Medientyp und Schwarztinte dazu; ein eigenes Profil wird nie ersetzt. Welche Datei zu
+  welchem Papier gehört, steht in `printers/canon-pro-2600/papierprofile.toml`. Die Dateien gehören den Herstellern und
+  dürfen nicht ins öffentliche Repo. Ohne passendes Profil: Ilford Crystal Gloss, Gold Fibre Silk und Echizen 90.
 - **Papiereigenschaften:** pro Papier Gewicht, Dicke, Medientyp im Treiber, Schwarztinte, Trocknungszeit, Schnitt,
   Rollenkern und eine Notiz (`steuerung/papiereigenschaften.json`), dazu die Mediendatei des Papierherstellers
   (Canon: `.am1x`, liegt als `profile/<papier>.am1x`). Das ist zum Nachschlagen beim Einrichten: OpenPrint schickt nichts
@@ -274,7 +284,8 @@ Abgeschlossen, Personen und E-Mails
   Schon bezahlte Bestellungen werden trotzdem gedruckt.
 - **Lager:** «Einkauf erfassen» für Rollen, Blattware und Tinte, Restlänge jeder Rolle und pro Papier eine Liste
   aller Blattformate mit einem Feld für die Anzahl: Zahl = gezählter Bestand, «+10» / «−3» = dazu / weg,
-  dann «Zählung speichern» (oder Enter). Geänderte Felder sind markiert. Siehe «Papierlager».
+  dann «Zählung speichern» (oder Enter). Geänderte Felder sind markiert. Pro Papier zeigen Tanks wie bei der Tinte
+  den Füllstand: Voll = eine neue Rolle bzw. eine ganze Packung, orange = knapp, rot = Reserve oder leer. Siehe «Papierlager».
 - **Preise & Kosten:** Verkaufspreise eintragen, was ein Druck kostet und was davon übrig bleibt, siehe «Kosten und Marge».
   Blattformate (printer.toml, gängig bis A2): 15×20, 20×25 (8×10″), Letter, 20×30 (8×12″), A4, 24×30,
   28×36 (11×14″), 30×40, 28×43 (11×17″), A3, 30×45, A3+ (13×19″), 40×50, 41×51 (16×20″), 40×60,
@@ -306,7 +317,8 @@ erst, wenn dort jemand bestätigt (siehe «Druckstation»).
   **Wechseln:** «Auf Blatt» bei einem Rollendruck (bei mehreren Stück alle oder «nur 1»), «Auf Rolle» in der Liste
   neben dem Bogen. Die Knöpfe erscheinen nur, wenn von diesem Papier Rolle und passende Blätter an Lager sind. Eigene Fotos kommen in den Pool, der offen ist.
 - **Rolle:** Rollendrucke aller Anlässe sammeln sich, getrennt nach Papier. Zuoberst steht pro
-  Papier, wie viele Drucke warten, wie viel Rolle das etwa braucht und ob die Rolle reicht.
+  Papier, wie viele Drucke warten, wie viel Rolle das braucht und ob die Rolle reicht, darunter die **Anordnung auf der
+  Rolle** mit Auslastung in Prozent: so, wie gedruckt würde, wenn man jetzt startet (ab 100 Drucken vorläufig).
   **«Rollendruck starten»** schickt alle wartenden Drucke dieses Papiers zusammen an die
   Druckstation; dort werden sie automatisch angeordnet (gleich wie die Druckläufe, bei Bedarf in
   mehrere Bogen). So wartet man, bis sich genug gesammelt hat, und nutzt die Rolle gut aus. Die
@@ -471,6 +483,11 @@ Man kann dort:
 
 Läufe aus der Oberfläche nehmen dieselbe Sperre wie der Zeitplaner, es druckt also nie doppelt.
 
+**Kleiner Bildschirm (Raspberry Pi):** Bis 1024 px Breite oder 620 px Höhe schalten die drei Seiten von selbst auf eine
+Ansicht für den Finger um (`autoprint/klein.css`, ausgelegt ab 800 × 480): grosse Knöpfe, die Übersicht in Reitern, und an
+der Druckstation bleibt «drucken» immer sichtbar. Als Vollbild ohne Browserleiste:
+`./ui.sh --no-browser` starten, dann `chromium --kiosk http://127.0.0.1:8700/station`.
+
 **Zugriff nur für Admins.** Ohne Passwort antwortet die Oberfläche nur auf dem Druck-PC selbst.
 Ein Passwort setzt man am Druck-PC mit `python -m autoprint ui-password`. Danach muss sich jeder
 anmelden, auch am Druck-PC. Wer sich angemeldet hat, bleibt es, solange er die Seite benutzt (12
@@ -549,7 +566,9 @@ Der Druck-PC führt das Lager in seiner Datenbank. Änderungen aus dem Online-Ad
 - **Rolle:** Papier, Länge, Preis pro Rolle, Anzahl. Jede Rolle hat ihren eigenen Preis. Rollen liegen «im Regal»,
   bis jemand auf «einlegen» klickt. Die alte Rolle geht zurück ins Regal oder ist fertig; ihr Rest zählt als Abfall.
   Eine neue Rolle ohne Preis nimmt OpenPrint nicht an.
-- **Blattware:** Papier, Blattgrösse (Liste oder eigene), Menge, Preis für alle. Die Blätter kommen zum Bestand dazu.
+- **Blattware:** Papier, Blattgrösse (Liste oder eigene), Anzahl Packungen, Blatt pro Packung, Preis pro Packung.
+  Die Blattzahl wird vorgeschlagen: wie beim letzten Einkauf dieses Papiers und Formats, sonst laut Hersteller
+  (`packs` im Papierkatalog, bisher Hahnemühle). Einzelne Blätter = 1 Packung mit so vielen Blatt. Die Blätter kommen zum Bestand dazu.
 - **Tinte:** ml pro Patrone, Preis, Anzahl.
 
 Rollen, die schon vorher eingetragen waren, zeigen «Einkaufspreis dieser Rolle fehlt»; dort lässt er sich nachtragen.
@@ -762,6 +781,8 @@ autoprint/manual.py     Anlässe: Fotos, Rollen-Pool, Einzelblätter, Freigaben,
 autoprint/stock.py      Papierlager: Restlänge der Rollen, Einzelblätter, Reserve
 autoprint/costs.py      Einkäufe, Kosten pro Druck und pro Bogen
 autoprint/limits.py     Obergrenze der Druckgrösse pro Papier
+autoprint/catalog.py    Papierkatalog (printers/papierkatalog.toml), Profile der Hersteller
+tools/profile_holen.py  lädt ICC-Profile und .am1x der Hersteller
 autoprint/media.py      Papiereigenschaften und Mediendateien (.am1x)
 autoprint/db.py         SQLite
 shop/app.py             Shop und Admin (Flask): Seiten und API

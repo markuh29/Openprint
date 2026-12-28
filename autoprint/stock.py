@@ -25,7 +25,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from . import costs, db
+from . import catalog, costs, db
 from .config import Config
 
 log = logging.getLogger("autoprint")
@@ -325,7 +325,7 @@ def _format_name(cfg: Config, fmt: str) -> str:
 def overview(cfg: Config, conn: sqlite3.Connection) -> dict:
     rows = {(r["paper_id"], r["format"]): r for r in conn.execute("SELECT * FROM stock")}
     s = cfg.stock
-    papers = []
+    papers, own_packs = [], costs.packs(conn)
     for p in cfg.papers.values():
         r = rows.get((p.id, ROLL))
         if not p.roll:
@@ -347,7 +347,7 @@ def overview(cfg: Config, conn: sqlite3.Connection) -> dict:
                        "roll": None if r is None else {"remaining_mm": r["amount"], "checked_mm": r["checked_mm"],
                                                        "usable_mm": max(0.0, r["amount"] - s.reserve_mm),
                                                        "updated_at": r["updated_at"]},
-                       "state": state, "sheets": sheets})
+                       "state": state, "sheets": sheets, "packs": {"maker": catalog.packs(p.id), "own": own_packs.get(p.id, {})}})
     spec = cfg.model.sheets if cfg.model else None
     history = [dict(r) for r in conn.execute("SELECT * FROM stock_log ORDER BY rowid DESC LIMIT 30")]
     return {"papers": papers, "reserve_mm": s.reserve_mm, "end_mm": s.end_mm, "required": s.required,

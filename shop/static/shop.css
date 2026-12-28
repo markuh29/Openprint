@@ -66,7 +66,7 @@ h2 { font-size: 17px; margin: 26px 0 10px; }
 @media (max-width: 860px) { .hero { grid-template-columns: 1fr; } .hero h1 { font-size: 38px; } .hero-art { height: 240px; } }
 .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin: 10px 0 20px; }
 .steps div { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
-.steps span { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.steps div > span { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
 .steps h3 { margin: 10px 0 4px; } .steps p { margin: 0; color: var(--muted); font-size: 14px; }
 @media (max-width: 760px) { .steps { grid-template-columns: 1fr; } }
 .section-title { font-family: var(--serif); font-weight: 500; font-size: 28px; margin: 48px 0 16px; scroll-margin-top: 90px; }
@@ -180,6 +180,12 @@ textarea { resize: vertical; }
 .icc-row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
 .icc-row label.link { cursor: pointer; }
 .media-box { grid-column: 1 / -1; }
+#catalogList { max-height: 420px; overflow: auto; margin: 10px 0; }
+#catalogList h3 { margin: 12px 0 4px; font-size: 14px; }
+.catalog-row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; padding: 7px 0; border-top: 1px solid var(--line); }
+.catalog-row[hidden] { display: none; }
+.catalog-row label { display: flex; gap: 9px; align-items: center; flex: 1; min-width: 220px; }
+.catalog-row input { width: auto; } .catalog-row select { width: auto; font-size: 13px; padding: 5px 8px; }
 .media-box summary { cursor: pointer; }
 .media-box p { margin: 8px 0; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; margin: 10px 0; }
@@ -318,9 +324,6 @@ textarea { resize: vertical; }
 .stock-tag { font-size: 11px; font-weight: 600; padding: 0 7px; border-radius: 99px; background: #e6f2ea; color: var(--good); }
 .stock-tag.st-knapp, .stock-tag.st-reserve { background: #fbf1e6; color: var(--warn); }
 .stock-tag.st-leer, .stock-tag.st-unbekannt { background: #fbeaea; color: var(--bad); }
-.stock-bar { height: 6px; border-radius: 99px; background: var(--line); position: relative; overflow: hidden; margin: 4px 0; }
-.stock-bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
-.stock-bar b { position: absolute; inset: 0 auto 0 0; background: rgba(154, 74, 0, .35); }
 .stock-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 13px; margin-top: 6px; }
 .stock-form input[type=number] { width: 80px; padding: 4px 6px; }
 .stock-form .btn { padding: 4px 12px; font-size: 13px; }

@@ -9,6 +9,8 @@ Batch status:  built -> sending -> sent
 from __future__ import annotations
 
 import sqlite3
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -90,6 +92,7 @@ CREATE TABLE IF NOT EXISTS meta (
 
 
 MIGRATIONS = [
+    ("purchases", "pack", "ALTER TABLE purchases ADD COLUMN pack INTEGER"),   # sheets per box
     ("items", "border_mm", "ALTER TABLE items ADD COLUMN border_mm REAL NOT NULL DEFAULT 0"),
     ("items", "crop", "ALTER TABLE items ADD COLUMN crop TEXT"),  # JSON {x,y,w,h}, fractions of the image
     ("items", "due", "ALTER TABLE items ADD COLUMN due TEXT"),    # YYYY-MM-DD: must be printed before this day
@@ -120,6 +123,7 @@ CREATE INDEX IF NOT EXISTS items_batch ON items(batch_id);
 CREATE INDEX IF NOT EXISTS items_reprint_of ON items(reprint_of);
 CREATE INDEX IF NOT EXISTS items_reprint_from ON items(reprint_from);
 """
+prepare_lock = threading.RLock()  # the first requests of a page come at the same time
 _prepared: set[tuple] = set()   # files whose schema this process has already checked
 
 
@@ -132,20 +136,43 @@ def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, isolation_level=None)  # autocommit; use explicit transactions
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=FULL")
     key = file_key(path)
     if key not in _prepared:
-        _prepare(conn)
-        _prepared.add(key)
+        with prepare_lock:
+            if key not in _prepared:
+                use_wal(conn)
+                _prepare(conn)
+                _prepared.add(key)
     return conn
+
+
+def use_wal(conn: sqlite3.Connection) -> None:
+    """The mode is stored in the file. SQLite does not wait for others when switching, so try again."""
+    for attempt in range(50):
+        try:
+            if conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal":
+                return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or attempt == 49:
+                raise
+        time.sleep(0.1)
+
+
+def add_columns(conn: sqlite3.Connection, migrations: list[tuple]) -> None:
+    for table, column, sql in migrations:
+        if column in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            continue
+        try:
+            conn.execute(sql)
+        except sqlite3.OperationalError as exc:       # another process (scheduler, shop) was faster
+            if "duplicate column" not in str(exc):
+                raise
 
 
 def _prepare(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
-    for table, column, sql in MIGRATIONS:
-        if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
-            conn.execute(sql)
+    add_columns(conn, MIGRATIONS)
     conn.executescript(INDEXES)
     # reprints made before reprint_from existed: the source is in their note «Nachdruck von <id>[: reason]»
     conn.execute("""UPDATE items SET reprint_from = CASE WHEN instr(substr(note, 15), ':') > 0

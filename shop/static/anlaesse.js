@@ -51,6 +51,40 @@ function rollFor(stock, paper) {
   return stock?.papers?.find((p) => p.paper === paper);
 }
 
+// The roll as it would be printed now, unrolled from right to left (turned by 90° so that it fits the page).
+// Prints of the open event have a dark frame, those of other events are paler.
+function rollSvg(p, b, n) {
+  const W = p.roll_width_mm, L = b.length_mm, key = `${p.paper}-${n}`;
+  const parts = b.items.map((it, k) => {
+    const w = it.rot ? it.h : it.w, h = it.rot ? it.w : it.h, m = it.border_mm || 0, c = it.crop, mine = !jobId || it.job === jobId;
+    const src = esc(thumb(it.photo, it.job)), size = `x="${m}" y="${m}" width="${w - 2 * m}" height="${h - 2 * m}"`;
+    const img = c && it.fit !== 'fit'
+      ? `<svg ${size} viewBox="${c.x} ${c.y} ${c.w} ${c.h}" preserveAspectRatio="none"><image href="${src}" width="1" height="1" preserveAspectRatio="none"/></svg>`
+      : `<image href="${src}" ${size} preserveAspectRatio="xMidYMid ${it.fit === 'fit' ? 'meet' : 'slice'}"/>`;
+    const place = it.rot ? `translate(${it.x} ${it.y + it.h}) rotate(-90)` : `translate(${it.x} ${it.y})`;
+    const name = p.jobs.find((j) => j.id === it.job)?.name || '';
+    return `<g opacity="${mine ? 1 : 0.55}"><title>${esc(`${cm(w)} × ${cm(h)} cm · ${name}`)}</title><clipPath id="r${esc(key)}-${k}"><rect width="${w}" height="${h}"/></clipPath>
+      <g transform="${place}"><g clip-path="url(#r${esc(key)}-${k})"><rect width="${w}" height="${h}" fill="#fff"/>${img}</g>
+      <rect width="${w}" height="${h}" fill="none" stroke="${mine ? '#2f4a3e' : '#999'}" stroke-width="${mine ? 4 : 2}"/></g></g>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${L} ${W}" style="width:${(100 * L) / Math.max(1600, ...p.layout.map((x) => x.length_mm))}%" role="img" aria-label="Anordnung auf der Rolle, ${Math.round(b.used * 100)} % genutzt">
+    <g transform="translate(${L} 0) rotate(90)">${parts}</g></svg>`;
+}
+let rollOpen = localStorage.getItem('anlass.rolle') !== '0';
+function rollView(p) {
+  if (p.problem) return `<p class="small q-bad">${esc(p.problem)}</p>`;
+  const free = p.layout.reduce((a, b) => a + (1 - b.used) * b.length_mm * p.roll_width_mm, 0) / 1e6;
+  return `<details class="roll-view" ${rollOpen ? 'open' : ''}><summary>Anordnung auf der Rolle: <strong>${Math.round(p.efficiency * 100)} % genutzt</strong>
+      <span class="muted">· ${free.toLocaleString('de-CH', { maximumFractionDigits: 2 })} m² bleiben leer</span></summary>
+    ${p.layout.map((b, n) => `<figure>${rollSvg(p, b, n)}<figcaption class="small muted">${p.layout.length > 1 ? `Bogen ${n + 1}: ` : ''}${cm(p.roll_width_mm)} cm breit, ${meters(b.length_mm)} lang, ${b.items.length} Druck${b.items.length === 1 ? '' : 'e'}, ${Math.round(b.used * 100)} % genutzt</figcaption></figure>`).join('')}
+    <p class="small muted">Schraffiert = leeres Papier (samt Rändern und Schnittabstand). ${p.exact ? 'So wird gedruckt, wenn ihr jetzt startet.' : 'Vorläufig: Beim Druck wird bei so vielen Drucken noch genauer angeordnet.'}${p.jobs.some((j) => j.id !== jobId) && jobId ? ' Blasse Bilder gehören zu anderen Anlässen.' : ''}</p></details>`;
+}
+$('pool').addEventListener('toggle', (ev) => {
+  if (!ev.target.matches('.roll-view')) return;
+  rollOpen = ev.target.open;
+  localStorage.setItem('anlass.rolle', rollOpen ? '1' : '0');
+}, true);
+
 function renderPool(pool, stock) {
   $('pool').innerHTML = pool.length ? pool.map((p) => {
     const s = rollFor(stock, p.paper);
@@ -63,9 +97,9 @@ function renderPool(pool, stock) {
     } else if (s) fit = '<span class="small q-bad">Restlänge der Rolle nicht eingetragen</span>';
     const others = p.jobs.filter((j) => j.id !== jobId);
     return `<div class="pool-row"><div><strong>${esc(p.paper_name)}</strong> <span class="muted small">${p.roll_width_mm} mm</span><br>
-      <span class="small">${p.prints} Druck${p.prints === 1 ? '' : 'e'}, etwa ${meters(p.length_mm)} Rolle${p.efficiency ? `, ${Math.round(p.efficiency * 100)} % genutzt` : ''}</span> · ${fit}
+      <span class="small">${p.prints} Druck${p.prints === 1 ? '' : 'e'}, ${p.exact ? '' : 'etwa '}${meters(p.length_mm)} Rolle</span> · ${fit}
       ${others.length ? `<br><span class="small muted">inbegriffen: wartende Drucke aus ${others.map((j) => esc(j.name)).join(', ')}</span>` : ''}</div>
-      <button type="button" class="btn primary" data-roll="${esc(p.paper)}">Rollendruck starten</button></div>`;
+      <button type="button" class="btn primary" data-roll="${esc(p.paper)}">Rollendruck starten</button>${rollView(p)}</div>`;
   }).join('') : '';
 }
 

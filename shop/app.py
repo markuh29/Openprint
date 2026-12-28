@@ -27,7 +27,7 @@ from flask import Flask, Response, abort, g, jsonify, redirect, request, send_fi
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from autoprint import backends, colorpipe, db, intake, limits, media, planner, quality, render, runner, stats  # noqa: E402
+from autoprint import backends, catalog, colorpipe, db, intake, limits, media, planner, quality, render, runner, stats  # noqa: E402
 from autoprint import costs as print_costs  # noqa: E402
 from autoprint.config import Layout, Triggers, load, printer_choices, write_printer_choice, write_trigger_overrides  # noqa: E402
 
@@ -659,6 +659,23 @@ def admin_paper_new():
     pid = store.save_online_paper(cfg(), request.get_json(silent=True) or {})
     c = cfg()                                       # re-read: the new paper is in it now
     return jsonify({"id": pid, "papers": store.shop_papers(c),
+                    "sizes": store.settings(c, with_prices=False)["sizes"]})
+
+
+@app.get("/api/admin/papers/catalog")
+def admin_paper_catalog():
+    """Papers of the makers to choose from (printers/papierkatalog.toml)."""
+    return jsonify({"papers": catalog.overview(cfg())})
+
+
+@app.post("/api/admin/papers/catalog")
+def admin_paper_catalog_add():
+    try:
+        ids = catalog.add(cfg(), (request.get_json(silent=True) or {}).get("papers"))
+    except ValueError as exc:
+        return error(str(exc))
+    c = cfg()                                       # re-read: the new papers are in it now
+    return jsonify({"ids": ids, "papers": store.shop_papers(c), "catalog": catalog.overview(c),
                     "sizes": store.settings(c, with_prices=False)["sizes"]})
 
 

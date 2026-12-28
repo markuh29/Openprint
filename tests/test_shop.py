@@ -431,6 +431,86 @@ class ShopApiTests(unittest.TestCase):
         self.assertEqual(paper()["media"]["values"], {})
         self.assertEqual(put(weight_gsm=250).status_code, 400)               # never overwrites a broken file
 
+    def test_paper_catalogue(self):
+        from autoprint import catalog, media
+        from autoprint.config import ONLINE_PAPER_FIELDS, PAPER_ID, load
+        for pid, e in catalog.papers().items():
+            self.assertTrue(PAPER_ID.match(pid) and (not e["rolls_mm"] or PAPER_ID.match(f"{pid}-blatt")), pid)
+            self.assertEqual(media.clean({k: e.get(k) for k in ("weight_gsm", "thickness_mm", "black_ink")})["weight_gsm"], e["weight_gsm"])
+        cfg = load(self.dir / "config.toml")
+        for pid, p in catalog.maker_files(cfg)["papers"].items():
+            self.assertIn(pid, catalog.papers())
+            self.assertIn(p.get("media_type", cfg.model.media.types[0]), cfg.model.media.types)
+            self.assertIn(p.get("black_ink", "MBK"), media.CHOICES["black_ink"])
+            self.assertTrue("PRO2600" in p["icc"] or "26_46_6600" in p["icc"], pid)
+        url = "/api/admin/papers/catalog"
+        entry = lambda pid: next(p for p in self.app.get(url).json["papers"] if p["id"] == pid)  # noqa: E731
+        self.assertEqual((entry("hfa-photorag-308")["have"], entry("hfa-photorag-308")["fill"]), ([610], [610]))  # papers.toml
+        self.assertEqual(entry("ilford-smooth-pearl")["widths"], [610, 432, 0])
+
+        add = lambda *papers: self.app.post(url, json={"papers": list(papers)})  # noqa: E731
+        for bad in ([], [{"id": "gibts-nicht"}], [{"id": "ilford-smooth-pearl", "roll_width_mm": 500}],
+                    [{"id": "ilford-gloss"}, {"id": "ilford-gloss"}], [{"id": "ilford-gloss"}, "x"]):
+            self.assertEqual(add(*bad).status_code, 400, bad)
+        self.assertEqual(entry("ilford-gloss")["have"], [])                    # all or nothing
+        r = add({"id": "ilford-smooth-pearl"}, {"id": "ilford-smooth-pearl", "roll_width_mm": "432"},
+                {"id": "ilford-premium-duo-matt"}, {"id": "hfa-photorag-308"})
+        self.assertEqual(r.status_code, 200, r.json)
+        self.assertEqual(r.json["ids"], ["ilford-smooth-pearl", "ilford-smooth-pearl-432", "ilford-premium-duo-matt", "hfa-photorag-308"])
+        papers = {p["id"]: p for p in r.json["papers"]}
+        self.assertEqual([(papers[i]["roll_width_mm"], papers[i]["use"]) for i in r.json["ids"][:3]],
+                         [(610, "intern"), (432, "intern"), (0, "intern")])
+        self.assertEqual(papers["ilford-smooth-pearl"]["media"]["values"], {"weight_gsm": 310, "thickness_mm": 0.31, "black_ink": "PBK", "media_type": "Canon Photo Paper Pro Platinum"})
+        self.assertEqual(papers["hfa-photorag-308"]["media"]["values"]["media_type"], "Heavyweight Fine Art Paper")
+        saved = json.loads((self.dir / "data" / "steuerung" / "papiere.json").read_text(encoding="utf-8"))
+        self.assertNotIn("hfa-photorag-308", saved)                            # stays in papers.toml
+        self.assertLessEqual(set(saved["ilford-smooth-pearl"]), set(ONLINE_PAPER_FIELDS))
+
+        stock = lambda **body: self.app.post("/api/admin/stock", json=body)  # noqa: E731
+        r = stock(kind="buy_roll", paper="ilford-smooth-pearl-432", m=27, chf=90, count=1, start=True)
+        self.assertEqual(r.status_code, 200, r.json)
+        row = next(p for p in r.json["stock"]["papers"] if p["paper"] == "ilford-smooth-pearl-432")
+        self.assertEqual(row["roll"]["remaining_mm"], 27000)
+        self.assertEqual(stock(kind="buy_sheets", paper="ilford-premium-duo-matt", format="a4", count=50, chf=40, pack=25).status_code, 200)
+        packs = lambda pid: next(p for p in self.app.get("/api/admin/stock").json["stock"]["papers"] if p["paper"] == pid)["packs"]  # noqa: E731
+        self.assertEqual(packs("ilford-premium-duo-matt"), {"maker": {}, "own": {"a4": 25}})        # remembered from the purchase
+        self.assertEqual(packs("hfa-photorag-308")["maker"], {"a4": 25, "a3": 25, "a3plus": 25, "a2": 25})
+        self.assertEqual((catalog.packs("hfa-photorag-500-blatt"), catalog.packs("ilford-smooth-pearl-432")), ({"a2": 20, "610x762": 25}, {}))
+        self.assertEqual(stock(kind="buy_sheets", paper="hfa-photorag-308", format="a4", count=50, chf=40, pack="viele").status_code, 400)
+        self.assertEqual(self.app.put("/api/admin/papers/hfa-photorag-308/media", json={"weight_gsm": 300}).status_code, 200)
+        add({"id": "hfa-photorag-308"})
+        self.assertEqual(load(self.dir / "config.toml").paper("hfa-photorag-308").media["weight_gsm"], 300)   # own values stay
+
+    def test_catalogue_brings_the_makers_profile(self):
+        from autoprint import catalog
+        from autoprint.config import load
+        cfg = load(self.dir / "config.toml")
+        lib, profiles = catalog.library(cfg), cfg.paths.profiles
+        maker = catalog.maker_files(cfg)["papers"]["ilford-gloss"]
+        lib.mkdir(parents=True)
+        url = "/api/admin/papers/catalog"
+        add = lambda pid, w=610: self.app.post(url, json={"papers": [{"id": pid, "roll_width_mm": w}]})  # noqa: E731
+        entry = lambda: next(p for p in self.app.get(url).json["papers"] if p["id"] == "ilford-gloss")  # noqa: E731
+        self.assertEqual(add("ilford-gloss").status_code, 200)                 # library empty: works without
+        self.assertEqual((entry()["icc"], entry()["fill"]), (False, []))
+        (lib / maker["icc"]).write_bytes(b"kaputt")
+        self.assertEqual(add("ilford-gloss").status_code, 400)                 # a broken profile is never installed
+        self.assertFalse((profiles / "ilford-gloss.icc").exists())
+        from PIL import ImageCms
+        good = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+        good[12:16] = b"prtr"
+        good = bytes(good)
+        (lib / maker["icc"]).write_bytes(good)
+        (lib / maker["media_file"]).write_bytes(b"am1x")
+        self.assertEqual((entry()["icc"], entry()["fill"]), (True, [610]))     # can be completed afterwards
+        self.assertEqual(add("ilford-gloss").status_code, 200)
+        paper = load(self.dir / "config.toml").paper("ilford-gloss")
+        self.assertEqual((Path(paper.icc).read_bytes(), paper.media["file"]), (good, maker["media_file"]))
+        self.assertEqual(entry()["fill"], [])
+        (profiles / "ilford-gloss.icc").write_bytes(good + b"eigenes")         # an own profile stays
+        add("ilford-gloss")
+        self.assertEqual((profiles / "ilford-gloss.icc").read_bytes(), good + b"eigenes")
+
     def test_prices_for_any_size(self):
         from autoprint.config import load
         from shop import store

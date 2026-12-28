@@ -1,0 +1,292 @@
+# ICC-Profile und Mediendateien (.am1x) der Papierhersteller für den PRO-2600 (gelten auch für 4600/6600),
+# pro Papier aus dem Katalog (../papierkatalog.toml). Hier stehen nur die Namen: Die Dateien gehören den
+# Herstellern und kommen NICHT ins öffentliche Repo. Holen: tools/profile_holen.py -> profile/hersteller/.
+#
+# media_type, black_ink: gehören zum ICC-Profil. Hahnemühle: Blatt «Printersettings» zum Profil (05.2024).
+#   Ilford: aus dem Kürzel am Ende des Dateinamens (HDFAP, ProPlatin, Baryta, Canvas, JWP). Wo das Kürzel keinen
+#   Medientyp aus printer.toml trifft (FAP, PSGP2_280), fehlt er.
+# «Photo Rag»: Hahnemühle führt ein Profil ohne Grammatur; hier für 188, 308, 500, Duo und Büttenrand.
+
+[hahnemuehle]                    # Datei = Nummer auf hahnemuehle.com/de/icc-download/dl/<nr>.icc (ZIP)
+"HFA_Canon-PRO2600_MK_PhotoRag.icc" = 3237
+"HFA_Canon-PRO2600_MK_PhotoRag.am1x" = 3262
+"HFA_Canon-PRO2600_MK_PRBookandAlbum.icc" = 3369
+"HFA_Canon-PRO2600_MK_PhotoRagBrightWhite.icc" = 3238
+"HFA_Canon-PRO2600_MK_PhotoRagBrightWhite.am1x" = 3263
+"HFA_Canon-PRO2600_MK_PhotoRagMattBaryta.icc" = 3288
+"HFA_Canon-PRO2600_MK_PhotoRagMattBaryta.am1x" = 3287
+"HFA_Canon-PRO2600_MK_PhotoRagUltraSmooth.icc" = 3240
+"HFA_Canon-PRO2600_MK_PhotoRagUltraSmooth.am1x" = 3265
+"HFA_Canon-PRO2600_PK_PhotoRagBaryta.icc" = 3250
+"HFA_Canon-PRO2600_PK_PhotoRagBaryta.am1x" = 3274
+"HFA_Canon-PRO2600_PK_PhotoRagMetallic.icc" = 3280
+"HFA_Canon-PRO2600_PK_PhotoRagMetallic.am1x" = 3379
+"HFA_Canon-PRO2600_PK_PhotoRagPearl.icc" = 3249
+"HFA_Canon-PRO2600_PK_PhotoRagPearl.am1x" = 3275
+"HFA_Canon-PRO2600_MK_PhotoRagSatin.icc" = 3239
+"HFA_Canon-PRO2600_MK_PhotoRagSatin.am1x" = 3264
+
+[ilford]                         # Druckerauswahl auf ilford.com/ilford-profiles
+models = ["Canon_imagePROGRAF_26_46_6600", "Canon_imagePROGRAF_26_46_6600(am1x)"]
+
+[papers.hfa-photorag-188]
+icc = "HFA_Canon-PRO2600_MK_PhotoRag.icc"
+media_file = "HFA_Canon-PRO2600_MK_PhotoRag.am1x"
+media_type = "Heavyweight Fine Art Paper"
+black_ink = "MBK"
+
+[papers.hfa-photorag-308]
+icc = "HFA_Canon-PRO2600_MK_PhotoRag.icc"
+media_file = "HFA_Canon-PRO2600_MK_PhotoRag.am1x"
+media_type = "Heavyweight Fine Art Paper"
+black_ink = "MBK"
+
+[papers.hfa-photorag-500]
+icc = "HFA_Canon-PRO2600_MK_PhotoRag.icc"
+media_file = "HFA_Canon-PRO2600_MK_PhotoRag.am1x"
+media_type = "Heavyweight Fine Art Paper"
+black_ink = "MBK"
+
+[papers.hfa-photorag-deckle-edge-308]
+icc = "HFA_Canon-PRO2600_MK_PhotoRag.icc"
+media_file = "HFA_Canon-PRO2600_MK_PhotoRag.am1x"
+media_type = "Heavyweight Fine Art Paper"
+black_ink = "MBK"
+
+[papers.hfa-photorag-duo-276]
+icc = "HFA_Canon-PRO2600_MK_PhotoRag.icc"
+media_file = "HFA_Canon-PRO2600_MK_PhotoRag.am1x"
+media_type = "Heavyweight Fine Art Paper"
+black_ink = "MBK"
+
+[papers.hfa-photorag-book-album-220]
+icc = "HFA_Canon-PRO2600_MK_PRBookandAlbum.icc"
+media_type = "Heavyweight Fine Art Paper"
+black_ink = "MBK"
+
+[papers.hfa-photorag-bright-white-310]
+icc = "HFA_Canon-PRO2600_MK_PhotoRagBrightWhite.icc"
+media_file = "HFA_Canon-PRO2600_MK_PhotoRagBrightWhite.am1x"
+media_type = "Heavyweight Fine Art Paper"
+black_ink = "MBK"
+
+[papers.hfa-photorag-ultra-smooth-305]
+icc = "HFA_Canon-PRO2600_MK_PhotoRagUltraSmooth.icc"
+media_file = "HFA_Canon-PRO2600_MK_PhotoRagUltraSmooth.am1x"
+media_type = "Heavyweight Fine Art Paper"
+black_ink = "MBK"
+
+[papers.hfa-photorag-matt-baryta-308]
+icc = "HFA_Canon-PRO2600_MK_PhotoRagMattBaryta.icc"
+media_file = "HFA_Canon-PRO2600_MK_PhotoRagMattBaryta.am1x"
+media_type = "Heavyweight Fine Art Paper"
+black_ink = "MBK"
+
+[papers.hfa-photorag-satin-310]
+icc = "HFA_Canon-PRO2600_MK_PhotoRagSatin.icc"
+media_file = "HFA_Canon-PRO2600_MK_PhotoRagSatin.am1x"
+media_type = "Heavyweight Fine Art Paper"
+black_ink = "MBK"
+
+[papers.hfa-photorag-baryta-315]
+icc = "HFA_Canon-PRO2600_PK_PhotoRagBaryta.icc"
+media_file = "HFA_Canon-PRO2600_PK_PhotoRagBaryta.am1x"
+media_type = "Baryta Photo Paper"
+black_ink = "PBK"
+
+[papers.hfa-photorag-pearl-320]
+icc = "HFA_Canon-PRO2600_PK_PhotoRagPearl.icc"
+media_file = "HFA_Canon-PRO2600_PK_PhotoRagPearl.am1x"
+media_type = "Baryta Photo Paper"
+black_ink = "PBK"
+
+[papers.hfa-photorag-metallic-340]
+icc = "HFA_Canon-PRO2600_PK_PhotoRagMetallic.icc"
+media_file = "HFA_Canon-PRO2600_PK_PhotoRagMetallic.am1x"
+media_type = "Baryta Photo Paper"
+black_ink = "PBK"
+
+[papers.ilford-cotton-artist-textured]
+icc = "ILFORD_Canpro26_46_6600_GPCAT_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPCAT.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-fine-art-smooth-pearl]
+icc = "ILFORD_Canpro26_46_6600_GPFASP_ProPlatin.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPFASP.am1x"
+media_type = "Canon Photo Paper Pro Platinum"
+black_ink = "PBK"
+
+[papers.ilford-fine-art-smooth]
+icc = "ILFORD_Canpro26_46_6600_GPFAS_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPFAS.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-fine-art-textured-silk]
+icc = "ILFORD_Canpro26_46_6600_GPFATS_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPFATS.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-fineart-canvas-galicia]
+icc = "ILFORD_Canpro26_46_6600_GPFACG_Canvas.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPFACG.am1x"
+media_type = "Canvas"
+
+[papers.ilford-gloss]
+icc = "ILFORD_Canpro26_46_6600_IGPGP_ProPlatin.icc"
+media_file = "ILFORD_Canpro26_46_6600_IGPGP.am1x"
+media_type = "Canon Photo Paper Pro Platinum"
+black_ink = "PBK"
+
+[papers.ilford-gold-fibre-gloss]
+icc = "ILFORD_Canpro26_46_6600_GPGFG_Baryta.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPGFG.am1x"
+media_type = "Baryta Photo Paper"
+black_ink = "PBK"
+
+[papers.ilford-gold-fibre-pearl]
+icc = "ILFORD_Canpro26_46_6600_GGFP_Baryta.icc"
+media_file = "ILFORD_Canpro26_46_6600_GGFP.am1x"
+media_type = "Baryta Photo Paper"
+black_ink = "PBK"
+
+[papers.ilford-gold-fibre-rag]
+icc = "ILFORD_Canpro26_46_6600_GGFR_Baryta.icc"
+media_file = "ILFORD_Canpro26_46_6600_GGFR.am1x"
+media_type = "Baryta Photo Paper"
+black_ink = "PBK"
+
+[papers.ilford-gold-mono-silk]
+icc = "ILFORD_Canpro26_46_6600_GPMSW_PSGP2_280.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPMSW.am1x"
+
+[papers.ilford-gold-raster-silk]
+icc = "ILFORD_Canpro26_46_6600_GPRP_ProPlatin.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPRP.am1x"
+media_type = "Canon Photo Paper Pro Platinum"
+black_ink = "PBK"
+
+[papers.ilford-heavyweight-duo-matt]
+icc = "ILFORD_Canpro26_46_6600_GPHWM_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPHWM.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-matt-cotton-medina]
+icc = "ILFORD_Canpro26_46_6600_GMCM_FAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GMCM.am1x"
+
+[papers.ilford-metallic-gloss]
+icc = "ILFORD_Canpro26_46_6600_GPMG_ProPlatin.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPMG.am1x"
+media_type = "Canon Photo Paper Pro Platinum"
+black_ink = "PBK"
+
+[papers.ilford-premium-duo-matt]
+icc = "ILFORD_Canpro26_46_6600_IGPMD_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_IGPMD.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-satin-photo]
+icc = "ILFORD_Canpro26_46_6600_IGPSP_ProPlatin.icc"
+media_file = "ILFORD_Canpro26_46_6600_IGPSP.am1x"
+media_type = "Canon Photo Paper Pro Platinum"
+black_ink = "PBK"
+
+[papers.ilford-semigloss-duo]
+icc = "ILFORD_Canpro26_46_6600_GPSGD_ProPlatin.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPSGD.am1x"
+media_type = "Canon Photo Paper Pro Platinum"
+black_ink = "PBK"
+
+[papers.ilford-smooth-cotton-pearlescent]
+icc = "ILFORD_Canpro26_46_6600_GSCPJ_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GSCPJ.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-smooth-cotton-rag]
+icc = "ILFORD_Canpro26_46_6600_GPSC_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPSC.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-smooth-cotton-sonora]
+icc = "ILFORD_Canpro26_46_6600_GSCS_FAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GSCS.am1x"
+
+[papers.ilford-smooth-cotton-sprite]
+icc = "ILFORD_Canpro26_46_6600_GSCSJ_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GSCSJ.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-smooth-gloss]
+icc = "ILFORD_Canpro26_46_6600_GPSGP_ProPlatin.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPSGP.am1x"
+media_type = "Canon Photo Paper Pro Platinum"
+black_ink = "PBK"
+
+[papers.ilford-smooth-pearl]
+icc = "ILFORD_Canpro26_46_6600_GPSPP_ProPlatin.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPSPP.am1x"
+media_type = "Canon Photo Paper Pro Platinum"
+black_ink = "PBK"
+
+[papers.ilford-washi-echizen-110]
+icc = "ILFORD_Canpro26_46_6600_GTWE_Neutral_JWP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GTWE_Neutral.am1x"
+media_type = "Japanese Paper Washi"
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-smooth-110]
+icc = "ILFORD_Canpro26_46_6600_GTWE_Neutral_JWP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GTWE_Neutral.am1x"
+media_type = "Japanese Paper Washi"
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-pearl-110]
+icc = "ILFORD_Canpro26_46_6600_GTWE_Pearl_JWP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GTWE_Pearl.am1x"
+media_type = "Japanese Paper Washi"
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-warmtone-110]
+icc = "ILFORD_Canpro26_46_6600_GTWE_Warmtone_JWP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GTWE_Warmtone.am1x"
+media_type = "Japanese Paper Washi"
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-warmtone-smooth-110]
+icc = "ILFORD_Canpro26_46_6600_GTWE_Warmtone_JWP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GTWE_Warmtone.am1x"
+media_type = "Japanese Paper Washi"
+black_ink = "MBK"
+
+[papers.ilford-textured-cotton-pearlescent]
+icc = "ILFORD_Canpro26_46_6600_GTCPJ_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GTCPJ.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-textured-cotton-rag]
+icc = "ILFORD_Canpro26_46_6600_GPTC_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPTC.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-textured-cotton-sprite]
+icc = "ILFORD_Canpro26_46_6600_GTCSJ_HDFAP.icc"
+media_file = "ILFORD_Canpro26_46_6600_GTCSJ.am1x"
+media_type = "Highest Density Fine Art Paper"
+black_ink = "MBK"
+
+[papers.ilford-washi-torinoko]
+icc = "ILFORD_Canpro26_46_6600_GPWT_JPW.icc"
+media_file = "ILFORD_Canpro26_46_6600_GPWT.am1x"
+media_type = "Japanese Paper Washi"
+black_ink = "MBK"

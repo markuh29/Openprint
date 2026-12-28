@@ -63,6 +63,7 @@ Paper cost on a roll = (print + gutter) / fill, capped at printing alone; `fills
 **Printer PC interface** (`autoprint/ui.py` + `ui.html`, `einlesen.html`, `station.html`): a standard-library HTTP server, with no Flask on the printer PC. It reads the DB and reuses `cli`/`runner` helpers.
 - Run, print now, preview and station prints are started as `python -m autoprint` subprocesses (`ui.Job`), so they take the same lock as the scheduler.
 - `cli.cmd_run` records meta `last_tick_at`/`last_run_message`, and the page warns when scheduler runs stop.
+- The printer PC will be a Raspberry Pi with a small screen: `autoprint/klein.css` (all three pages, up to 1024 px wide or 620 px high) must work at 800×480 with a finger; new sections in `ui.html` need `data-in="status|papier|drucken|verlauf"`.
 - Access: without `local_dir/ui_passwort.txt` (set with `ui-password`) only loopback clients are allowed. With it, every client needs a session cookie (in-memory sessions).
 
 **Events («Anlässe», `autoprint/manual.py`)**: edited online in the shop admin (`shop/events.py`, `/admin/anlaesse`), printed at the printer PC's «Druckstation» after someone there confirms. One writer per file:
@@ -103,6 +104,8 @@ Paper cost on a roll = (print + gutter) / fill, capped at printing alone; `fills
 - `[media]` in `printer.toml`: what the paper properties offer (file extension, driver media types).
 
 **Paper properties** (`autoprint/media.py`, `Paper.media`): weight, thickness, media type, drying, cutter … per paper in `steuerung/papiereigenschaften.json` (written only by the admin), plus the maker's media file `profile/<paper>.am1x`. A record only: nothing goes to the printer and `.am1x` is opaque (never parsed).
+
+**Paper catalogue** (`autoprint/catalog.py`, `printers/papierkatalog.toml`): makers' papers to choose from; `add` creates online papers (`papiere.json`) plus their properties. Ids are the catalogue id, further widths `<id>-432` / `<id>-blatt`. The purchase form offers catalogue papers via `renderStock.catalog` (only `/admin`). Makers' ICC/`.am1x` files: mapping in `printers/<model>/papierprofile.toml`, fetched by `tools/profile_holen.py` into `profile/hersteller/` (makers' property, never commit), copied to the paper by `add` when it has none. Sheets per box: `packs` in the catalogue, own last purchase (`purchases.pack`, `costs.packs`) wins; `count` of `buy_sheets` stays the number of sheets.
 
 `config.toml` selects the model with `printer_model`; the admin's choice in `steuerung/drucker.json` wins (`config.read_printer_choice`, falls back to config.toml if unusable; `/api/admin/printer`). `config.toml` `[layout]` overrides the model's values. `autoprint/printers.py` loads models; the core must stay printer-agnostic.
 

@@ -1,0 +1,56 @@
+/* The printer PC's pages on a small screen (Raspberry Pi, from 800 × 480): one place for all three.
+   Loaded after each page's own styles. Everything to tap is at least 44 px high. */
+.tabs { display: none; }
+@media (max-width: 1024px), (max-height: 620px) {
+  body { line-height: 1.4; }
+  header { gap: 6px; padding: 4px 10px; background: var(--bg); backdrop-filter: none; }
+  header .logo { font-size: 0; gap: 0; } header .logo img { width: 40px; height: 33px; }
+  header nav { flex: 1; gap: 4px; }
+  header nav a { flex: 1; text-align: center; font-size: 16px; font-weight: 600; padding: 10px 6px; border: 0; border-radius: 10px; white-space: nowrap; }
+  header nav a.active, header nav a:hover { background: var(--accent-soft); }
+  header .sub, header #stamp { display: none; }
+  main { padding: 8px 10px 12px; } main, .grid, .col { gap: 10px; }
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .panel { padding: 12px; } h2 { margin-bottom: 8px; }
+  .alerts { gap: 5px; } .alerts { margin-bottom: 8px; } .alerts:empty { display: none; } .alert { padding: 6px 10px; }
+  .btn, .btn.small, body .stock-panel .btn { min-height: 44px; padding: 8px 16px; font-size: 15px; }
+  .link { min-height: 44px; }
+  select, input:not([type=checkbox]):not([type=range]), body .stock-panel input:not([type=checkbox]), body .stock-panel select { min-height: 44px; font-size: 16px; }
+  input[type=checkbox] { width: 24px !important; height: 24px; }
+  summary, body .stock-panel summary { padding: 11px 0; font-size: 15px; }
+  #toast { bottom: 84px; font-size: 16px; }
+
+  /* Übersicht: tabs instead of one long page */
+  .tabs { display: flex; gap: 4px; margin-bottom: 10px; background: #efece4; border-radius: 12px; padding: 4px; }
+  .tabs button { flex: 1; min-height: 44px; font: inherit; font-size: 15px; font-weight: 600; border: 0; border-radius: 9px; background: none; color: inherit; }
+  .tabs button[aria-selected=true] { background: var(--accent); color: #fff; }
+  body[data-tab] section[data-in] { display: none; }
+  body[data-tab=status] section[data-in=status], body[data-tab=papier] section[data-in=papier],
+  body[data-tab=drucken] section[data-in=drucken], body[data-tab=verlauf] section[data-in=verlauf] { display: block; }
+  body[data-tab] .col { display: contents; }
+  body[data-tab]:not([data-tab=status]) #alerts { display: none; }
+
+  /* Druckstation: what to do stays in view, the list scrolls behind it */
+  .next { padding-bottom: 0; }
+  .next .load { align-items: center; gap: 12px; padding: 8px 10px; margin: 0 0 8px; } .next .load p { font-size: 17px; }
+  .next .meta { margin-bottom: 6px; }
+  .next .cols { grid-template-columns: minmax(0, 1fr); } .next .cols:has(svg) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .next .cols .sheet { padding: 8px; } .next .cols .sheet svg { max-height: 240px; }
+  .next .data thead { display: none; } .next .data img { width: 44px; height: 44px; }
+  .next > .buttons { position: sticky; bottom: 0; z-index: 2; flex-wrap: nowrap; margin: 8px -12px 0 !important; padding: 8px 12px; background: var(--card); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
+  .next > .buttons .big { flex: 1; min-height: 60px; font-size: 19px; line-height: 1.2; padding: 8px 14px; }
+  .next > .buttons .btn { min-height: 60px; }
+  .empty { padding: 60px 10px; }
+
+  /* Einlesen: photos left, settings right with the button always in view */
+  .drop { padding: 8px; margin-bottom: 6px; } .drop p { margin: 0; } .drop .link { font-size: 17px; font-weight: 600; }
+  .bar { margin-bottom: 6px; } .photo input { width: 28px !important; height: 28px !important; }
+  .layout { gap: 10px; }
+  .side .field { margin-bottom: 8px; }
+}
+@media (min-width: 700px) and (max-width: 1024px), (min-width: 700px) and (max-height: 620px) {
+  .layout { grid-template-columns: minmax(0, 1fr) 280px; }
+  .side { top: 60px; max-height: calc(100vh - 68px); overflow: auto; padding-bottom: 0; }
+  .side #go { position: sticky; bottom: 0; min-height: 56px; box-shadow: 0 0 0 8px var(--card); }
+  .side #go:disabled { opacity: 1; background: #a3afa9; color: #fff; }   /* nothing may shine through */
+}

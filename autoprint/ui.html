@@ -81,6 +81,7 @@ details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
   padding: 10px 18px; border-radius: 10px; font-size: 14px; max-width: 90vw; }
 #toast.bad { background: var(--bad); }
 </style>
+<link rel="stylesheet" href="/klein.css">
 </head>
 <body>
 <header>
@@ -92,15 +93,19 @@ details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
   <button class="btn" id="logout" type="button" hidden>Abmelden</button>
 </header>
 <main>
+  <div class="tabs" id="tabs" role="tablist" aria-label="Übersicht">
+    <button type="button" role="tab" data-tab="status">Status</button><button type="button" role="tab" data-tab="papier">Papier &amp; Lager</button>
+    <button type="button" role="tab" data-tab="drucken">Drucken</button><button type="button" role="tab" data-tab="verlauf">Verlauf</button>
+  </div>
   <div class="alerts" id="alerts"></div>
   <div class="grid">
     <div class="col">
-      <section class="panel">
+      <section class="panel" data-in="status">
         <h2>Übersicht</h2>
         <dl class="facts" id="facts"></dl>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-in="papier">
         <h2>Papier</h2>
         <p class="small muted" style="margin-top:0">Nach jedem Rollenwechsel hier das neue Papier setzen. Gedruckt wird nur, was zum eingelegten Papier passt.</p>
         <div class="buttons">
@@ -114,12 +119,12 @@ details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
         <p class="small muted" style="margin:8px 0 0">Restlänge: steht nach dem Einlegen auf dem Display des Druckers (Canon zählt mit, wenn «Restmenge verwalten» an ist). Leer lassen = der Rest dieser Rolle bleibt wie bisher. Liegt die neue Rolle schon als Einkauf im Regal, unten im «Lager» auf «einlegen» klicken.</p>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-in="papier">
         <h2>Lager</h2>
         <div id="stock"></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-in="drucken">
         <h2>Aktionen</h2>
         <div class="buttons">
           <button class="btn" type="button" data-job="run" title="Wie der Zeitplaner: Eingang übernehmen, Anforderungen aus dem Admin ausführen, zur Prüfzeit entscheiden">Lauf starten</button>
@@ -136,14 +141,14 @@ details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
         </div>
       </section>
 
-      <section class="panel" id="heldPanel" hidden>
+      <section class="panel" data-in="status" id="heldPanel" hidden>
         <h2>Braucht dich</h2>
         <p class="small muted" style="margin:0">Zurückgestellte Drucke werden nicht automatisch gedruckt.
           Bei unklarem Status zuerst am Drucker nachsehen, ob der Batch herausgekommen ist.</p>
         <div id="held"></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-in="drucken">
         <h2>Warteschlange</h2>
         <table class="data">
           <thead><tr><th>Papier</th><th class="num">wartet</th><th class="num">im Batch</th><th class="num">zurückgestellt</th><th class="num">gedruckt</th></tr></thead>
@@ -151,19 +156,19 @@ details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
         </table>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-in="drucken">
         <h2>Nächste Druckläufe</h2>
         <div class="box"><pre id="plan" class="muted">wird berechnet …</pre></div>
       </section>
     </div>
 
     <div class="col">
-      <section class="panel">
+      <section class="panel" data-in="verlauf">
         <h2>Letzte Batches</h2>
         <div class="batches" id="batches"></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" data-in="verlauf">
         <div class="buttons" style="justify-content:space-between;margin:0 0 10px">
           <h2 style="margin:0">Protokoll</h2>
           <label class="small muted"><input type="checkbox" id="onlyProblems"> nur Warnungen und Fehler</label>
@@ -178,6 +183,13 @@ details summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 <script src="/lager.js"></script>
 <script>
 "use strict";
+// Small screen only (klein.css): one tab at a time instead of the long page.
+function showTab(name) {
+  document.body.dataset.tab = name;
+  for (const b of document.querySelectorAll("#tabs button")) b.setAttribute("aria-selected", b.dataset.tab === name);
+}
+document.getElementById("tabs").onclick = (ev) => { const b = ev.target.closest("button"); if (b) { showTab(b.dataset.tab); scrollTo(0, 0); } };
+showTab("status");
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const STATUS = { sent: "gedruckt", sending: "wird gesendet", building: "wird gebaut", failed: "fehlgeschlagen",

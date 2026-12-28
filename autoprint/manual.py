@@ -40,6 +40,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 from . import backends, colorpipe, costs, db, limits, planner, quality, render, runner, stock
@@ -1573,46 +1574,73 @@ def release_sheets(cfg: Config, job_id: str, sheet_ids: list[str], by: str = "")
     return [e["id"] for e in entries]
 
 
+POOL_SEARCH_MAX = 100             # up to so many prints the pool is laid out as thoroughly as for printing
+
+
+@lru_cache(maxsize=32)
+def _pool_packs(rects: tuple, width: float, height: float, gap: float, what: str, search: int) -> tuple:
+    return tuple(_split_pack(list(rects), width, height, gap, what, search))
+
+
+def _pool_layout(cfg: Config, paper, items: list[dict]) -> list[dict]:
+    """The pool as it would be printed now, batch by batch: [{length_mm, used, items}], positions in mm
+    from the start of the batch. Same order, names and search as _roll_plans, so the station gets the same."""
+    lay, n, copies = cfg.layout, 0, []
+    for it in items:
+        for _ in range(it["copies"]):
+            n += 1
+            copies.append((f"r-{n}", it))
+    by_id = dict(copies)
+
+    def batch(length: float, places: list[tuple]) -> dict:
+        return {"length_mm": round(length, 1), "used": round(sum(p[3] * p[4] for p in places) / (paper.roll_width_mm * length), 3),
+                "items": [{"job": by_id[i]["job"], "id": by_id[i]["id"], "photo": by_id[i]["photo"], "x": round(x, 1), "y": round(y, 1),
+                           "w": w, "h": h, "rot": rot, "fit": by_id[i]["fit"],
+                           **_look(by_id[i].get("border_mm"), by_id[i].get("crop"))} for i, x, y, w, h, rot in places]}
+    out = []
+    normal = tuple(Rect(i, it["w"], it["h"]) for i, it in copies if not it["borderless"])
+    if normal:
+        for pk in _pool_packs(normal, paper.roll_width_mm - 2 * lay.side_margin_mm,
+                              lay.max_length_mm - lay.lead_margin_mm - lay.trail_margin_mm, lay.gutter_mm, paper.name,
+                              planner.SEARCH_ITERATIONS if len(normal) <= POOL_SEARCH_MAX else 0):
+            out.append(batch(planner.sheet_length(cfg, pk),
+                             [(p.id, p.x + lay.side_margin_mm, p.y + lay.lead_margin_mm, p.w, p.h, p.rotated) for p in pk.placements]))
+    for i, it in copies:
+        if it["borderless"]:
+            rot = abs(it["w"] - paper.roll_width_mm) >= 0.5
+            length = it["w"] if rot else it["h"]
+            out.append(batch(length, [(i, 0, 0, paper.roll_width_mm, length, rot)]))
+    return out
+
+
 def roll_pool(cfg: Config) -> list[dict]:
-    """The waiting roll prints of all jobs, per paper, with a first estimate of the length."""
+    """The waiting roll prints of all jobs, per paper, with their layout on the roll."""
     papers: dict[str, dict] = {}
     for j in list_jobs(cfg):
         job = load_job(cfg, j["id"])
         for item in job["pool"]:
             if item.get("release"):
                 continue
-            p = papers.setdefault(item["paper"], {"paper": item["paper"], "jobs": {}, "prints": 0, "items": []})
+            p = papers.setdefault(item["paper"], {"jobs": {}, "prints": 0, "items": []})
             p["jobs"][job["id"]] = job["name"]
             p["prints"] += item["copies"]
             p["items"].append({**item, "job": job["id"]})
     out = []
-    lay = cfg.layout
     for pid, p in papers.items():
         paper = cfg.papers.get(pid)
         if paper is None:
             continue
-        normal = [Rect(f"{i['job']}{i['id']}-{k}", i["w"], i["h"]) for i in p["items"] if not i["borderless"]
-                  for k in range(i["copies"])]
-        length, sheets = 0.0, 0
-        if normal:
-            try:
-                packs = _split_pack(normal, paper.roll_width_mm - 2 * lay.side_margin_mm,
-                                    lay.max_length_mm - lay.lead_margin_mm - lay.trail_margin_mm, lay.gutter_mm, paper.name)
-                length = sum(planner.sheet_length(cfg, pk) for pk in packs)
-                sheets = len(packs)
-                area = sum(r.w * r.h for r in normal)
-                eff = area / (paper.roll_width_mm * length) if length else 0
-            except ManualError:
-                eff = 0
-        else:
-            eff = 0
-        borderless = [i for i in p["items"] if i["borderless"]]
-        length += sum(max(i["w"], i["h"]) if abs(min(i["w"], i["h"]) - paper.roll_width_mm) < 0.5 else min(i["w"], i["h"])
-                      for i in borderless for _ in range(i["copies"]))
+        problem = None
+        try:
+            layout = _pool_layout(cfg, paper, p["items"])
+        except ManualError as exc:
+            layout, problem = [], str(exc)
+        length = sum(b["length_mm"] for b in layout)
         out.append({"paper": pid, "paper_name": paper.name, "roll_width_mm": paper.roll_width_mm,
                     "prints": p["prints"], "jobs": [{"id": k, "name": v} for k, v in p["jobs"].items()],
-                    "length_mm": round(length), "sheets": sheets + sum(i["copies"] for i in borderless),
-                    "efficiency": round(eff, 3)})
+                    "length_mm": round(length), "sheets": len(layout), "layout": layout, "problem": problem,
+                    "exact": p["prints"] <= POOL_SEARCH_MAX,
+                    "efficiency": round(sum(b["used"] * b["length_mm"] for b in layout) / length, 3) if length else 0})
     return sorted(out, key=lambda x: -x["prints"])
 
 

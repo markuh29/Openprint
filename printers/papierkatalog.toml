@@ -1,0 +1,529 @@
+# Papierkatalog: Papiere zum Auswählen im Admin («Papier & Lager» → «Aus dem Katalog»).
+# Ein Papier wird erst durch das Auswählen angelegt (steuerung/papiere.json); hier steht nur, was es gibt.
+#
+# Gewicht, Dicke, Oberfläche, Material und Rollenbreiten: Herstellerangaben, Stand Dezember 2026
+#   Hahnemühle: Datenblätter der FineArt Collection auf hahnemuehle.com (alle «Photo Rag»)
+#   Ilford: Produktseiten der Reihe GALERIE auf ilford.com
+# rolls_mm: Rollenbreiten bis 24 Zoll (432 = 17″, 610 = 24″); [] = nur Einzelblätter (oder breitere Rollen).
+# packs: Blätter pro Packung und Format (Kennung aus printer.toml [sheets], sonst BxH in mm), Produktseiten von
+#   Hahnemühle. Ilford nennt den Inhalt nicht; dort merkt sich OpenPrint die Zahl vom letzten Einkauf.
+# black_ink: VORSCHLAG aus der Oberfläche (matt = MBK, glänzend = PBK), keine Herstellerangabe. Fehlt es, war
+#   die Oberfläche nicht eindeutig. Was zum ICC-Profil gehört, steht in <drucker>/papierprofile.toml und gilt vor.
+
+[papers.hfa-photorag-188]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag 188"
+weight_gsm = 188
+thickness_mm = 0.3
+surface = "matt"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+black_ink = "MBK"
+
+[papers.hfa-photorag-308]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag 308"
+weight_gsm = 308
+thickness_mm = 0.48
+surface = "matt"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+black_ink = "MBK"
+
+[papers.hfa-photorag-500]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag 500"
+weight_gsm = 500
+thickness_mm = 0.8
+surface = "matt"
+material = "100 % Baumwolle"
+rolls_mm = []
+packs = { a2 = 20, 610x762 = 25 }
+black_ink = "MBK"
+
+[papers.hfa-photorag-book-album-220]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag Book & Album 220"
+weight_gsm = 220
+thickness_mm = 0.33
+surface = "matt, beidseitig bedruckbar"
+material = "100 % Baumwolle"
+rolls_mm = []
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+black_ink = "MBK"
+
+[papers.hfa-photorag-deckle-edge-308]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag Deckle Edge 308"
+weight_gsm = 308
+thickness_mm = 0.48
+surface = "matt, Büttenrand"
+material = "100 % Baumwolle"
+rolls_mm = []
+packs = { a3plus = 25, a2 = 25 }
+black_ink = "MBK"
+
+[papers.hfa-photorag-duo-276]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag Duo 276"
+weight_gsm = 276
+thickness_mm = 0.45
+surface = "matt, beidseitig bedruckbar"
+material = "100 % Baumwolle"
+rolls_mm = []
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+black_ink = "MBK"
+
+[papers.hfa-photorag-ultra-smooth-305]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag Ultra Smooth 305"
+weight_gsm = 305
+thickness_mm = 0.48
+surface = "matt, sehr glatt"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+black_ink = "MBK"
+
+[papers.hfa-photorag-bright-white-310]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag Bright White 310"
+weight_gsm = 310
+thickness_mm = 0.5
+surface = "matt, hochweiss"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+black_ink = "MBK"
+
+[papers.hfa-photorag-matt-baryta-308]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag Matt Baryta 308"
+weight_gsm = 308
+thickness_mm = 0.51
+surface = "matt, Baryt"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+
+[papers.hfa-photorag-satin-310]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag Satin 310"
+weight_gsm = 310
+thickness_mm = 0.5
+surface = "satiniert"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+
+[papers.hfa-photorag-baryta-315]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag Baryta 315"
+weight_gsm = 315
+thickness_mm = 0.43
+surface = "hochglänzend, Baryt"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+black_ink = "PBK"
+
+[papers.hfa-photorag-pearl-320]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag Pearl 320"
+weight_gsm = 320
+thickness_mm = 0.48
+surface = "Pearl"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+black_ink = "PBK"
+
+[papers.hfa-photorag-metallic-340]
+brand = "Hahnemühle"
+name = "Hahnemühle Photo Rag Metallic 340"
+weight_gsm = 340
+thickness_mm = 0.47
+surface = "metallisch hochglänzend"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+packs = { a4 = 25, a3 = 25, a3plus = 25, a2 = 25 }
+black_ink = "PBK"
+
+[papers.ilford-cotton-artist-textured]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Cotton Artist Textured 310"
+weight_gsm = 310
+thickness_mm = 0.595
+surface = "matt, strukturiert"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+black_ink = "MBK"
+
+[papers.ilford-crystal-gloss]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Crystal Gloss 290"
+weight_gsm = 290
+thickness_mm = 0.27
+surface = "hochglänzend"
+material = "RC-Fotopapier"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-fine-art-smooth-pearl]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Fine Art Smooth Pearl 270"
+weight_gsm = 270
+thickness_mm = 0.42
+surface = "Pearl"
+material = "Alpha-Zellulose"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-fine-art-smooth]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Fine Art Smooth 200"
+weight_gsm = 200
+thickness_mm = 0.3
+surface = "matt, glatt"
+material = "Alpha-Zellulose"
+rolls_mm = [432, 610]
+black_ink = "MBK"
+
+[papers.ilford-fine-art-textured-silk]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Fine Art Textured Silk 270"
+weight_gsm = 270
+thickness_mm = 0.46
+surface = "matt, strukturiert"
+material = "25 % Baumwolle, 75 % Alpha-Zellulose"
+rolls_mm = [432, 610]
+black_ink = "MBK"
+
+[papers.ilford-fineart-canvas-galicia]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Fineart Canvas Galicia 450"
+weight_gsm = 450
+thickness_mm = 0.59
+surface = "matt"
+material = "Leinwand"
+rolls_mm = [432, 610]
+black_ink = "MBK"
+
+[papers.ilford-gloss]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Gloss 260"
+weight_gsm = 260
+thickness_mm = 0.265
+surface = "glänzend"
+material = "RC-Fotopapier"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-gold-fibre-gloss]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Gold Fibre Gloss 310"
+weight_gsm = 310
+thickness_mm = 0.43
+surface = "glänzend"
+material = "barytähnlich"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-gold-fibre-pearl]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Gold Fibre Pearl 290"
+weight_gsm = 290
+thickness_mm = 0.345
+surface = "Pearl"
+material = "Baryt"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-gold-fibre-rag]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Gold Fibre Rag 270"
+weight_gsm = 270
+thickness_mm = 0.37
+surface = "halbglänzend"
+material = "barytähnlich"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-gold-fibre-silk]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Gold Fibre Silk 310"
+weight_gsm = 310
+thickness_mm = 0.315
+surface = "seidenglänzend"
+material = "Baryt"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-gold-mono-silk]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Mono Silk Warmtone 250"
+weight_gsm = 250
+thickness_mm = 0.23
+surface = "seidenmatt"
+material = "RC-Fotopapier"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-gold-raster-silk]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Raster Silk 290"
+weight_gsm = 290
+thickness_mm = 0.265
+surface = "seidenglänzend"
+material = "RC-Fotopapier"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-heavyweight-duo-matt]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Heavyweight Duo Matt 310"
+weight_gsm = 310
+thickness_mm = 0.34
+surface = "matt"
+material = "matt gestrichen"
+rolls_mm = []
+black_ink = "MBK"
+
+[papers.ilford-matt-cotton-medina]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Matt Cotton Medina 320"
+weight_gsm = 320
+thickness_mm = 0.55
+surface = "matt, strukturiert"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+black_ink = "MBK"
+
+[papers.ilford-metallic-gloss]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Metallic Gloss 260"
+weight_gsm = 260
+thickness_mm = 0.26
+surface = "metallisch glänzend"
+material = "RC-Fotopapier"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-premium-duo-matt]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Premium Duo Matt 200"
+weight_gsm = 200
+thickness_mm = 0.235
+surface = "matt"
+material = "matt gestrichen"
+rolls_mm = []
+black_ink = "MBK"
+
+[papers.ilford-satin-photo]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Satin Photo 260"
+weight_gsm = 260
+thickness_mm = 0.265
+surface = "satiniert"
+material = "RC-Fotopapier"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-semigloss-duo]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Semigloss Duo 250"
+weight_gsm = 250
+thickness_mm = 0.25
+surface = "halbglänzend"
+material = "RC-Fotopapier"
+rolls_mm = []
+black_ink = "PBK"
+
+[papers.ilford-smooth-cotton-pearlescent]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Smooth Cotton Pearlescent 310"
+weight_gsm = 310
+thickness_mm = 0.55
+surface = "matt, glatt, Perlglanz"
+material = "100 % Baumwolle"
+rolls_mm = [610]
+
+[papers.ilford-smooth-cotton-rag]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Smooth Cotton Rag 310"
+weight_gsm = 310
+thickness_mm = 0.485
+surface = "matt, glatt"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+black_ink = "MBK"
+
+[papers.ilford-smooth-cotton-sonora]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Smooth Cotton Sonora 320"
+weight_gsm = 320
+thickness_mm = 0.49
+surface = "matt, glatt"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+black_ink = "MBK"
+
+[papers.ilford-smooth-cotton-sprite]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Smooth Cotton Sprite 280"
+weight_gsm = 280
+thickness_mm = 0.44
+surface = "matt, glatt"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+black_ink = "MBK"
+
+[papers.ilford-smooth-gloss]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Smooth Gloss 310"
+weight_gsm = 310
+thickness_mm = 0.31
+surface = "glänzend"
+material = "RC-Fotopapier"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-smooth-pearl]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Smooth Pearl 310"
+weight_gsm = 310
+thickness_mm = 0.31
+surface = "Pearl"
+material = "RC-Fotopapier"
+rolls_mm = [432, 610]
+black_ink = "PBK"
+
+[papers.ilford-washi-echizen-110]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Tesuki-Washi Echizen 110"
+weight_gsm = 110
+thickness_mm = 0.29
+surface = "matt"
+material = "Washi (Japanpapier)"
+rolls_mm = []
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-90]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Tesuki-Washi Echizen 90"
+weight_gsm = 90
+thickness_mm = 0.23
+surface = "matt"
+material = "Washi (Japanpapier)"
+rolls_mm = []
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-pearl-110]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Tesuki-Washi Echizen Pearl 110"
+weight_gsm = 110
+thickness_mm = 0.29
+surface = "matt, Perlglanz"
+material = "Washi (Japanpapier)"
+rolls_mm = []
+
+[papers.ilford-washi-echizen-smooth-110]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Tesuki-Washi Echizen Smooth 110"
+weight_gsm = 110
+thickness_mm = 0.29
+surface = "matt"
+material = "Washi (Japanpapier)"
+rolls_mm = []
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-smooth-90]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Tesuki-Washi Echizen Smooth 90"
+weight_gsm = 90
+thickness_mm = 0.23
+surface = "matt"
+material = "Washi (Japanpapier)"
+rolls_mm = []
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-warmtone-110]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Tesuki-Washi Echizen Warmtone 110"
+weight_gsm = 110
+thickness_mm = 0.29
+surface = "matt"
+material = "Washi (Japanpapier)"
+rolls_mm = []
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-warmtone-90]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Tesuki-Washi Echizen Warmtone 90"
+weight_gsm = 90
+thickness_mm = 0.23
+surface = "matt"
+material = "Washi (Japanpapier)"
+rolls_mm = []
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-warmtone-smooth-110]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Tesuki-Washi Echizen Warmtone Smooth 110"
+weight_gsm = 110
+thickness_mm = 0.29
+surface = "matt"
+material = "Washi (Japanpapier)"
+rolls_mm = []
+black_ink = "MBK"
+
+[papers.ilford-washi-echizen-warmtone-smooth-90]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Tesuki-Washi Echizen Warmtone Smooth 90"
+weight_gsm = 90
+thickness_mm = 0.23
+surface = "matt"
+material = "Washi (Japanpapier)"
+rolls_mm = []
+black_ink = "MBK"
+
+[papers.ilford-textured-cotton-pearlescent]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Textured Cotton Pearlescent 310"
+weight_gsm = 310
+thickness_mm = 0.57
+surface = "matt, strukturiert, Perlglanz"
+material = "100 % Baumwolle"
+rolls_mm = [610]
+
+[papers.ilford-textured-cotton-rag]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Textured Cotton Rag 310"
+weight_gsm = 310
+thickness_mm = 0.5
+surface = "matt, strukturiert"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+black_ink = "MBK"
+
+[papers.ilford-textured-cotton-sprite]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Textured Cotton Sprite 280"
+weight_gsm = 280
+thickness_mm = 0.46
+surface = "matt, strukturiert"
+material = "100 % Baumwolle"
+rolls_mm = [432, 610]
+black_ink = "MBK"
+
+[papers.ilford-washi-torinoko]
+brand = "Ilford Galerie"
+name = "Ilford Galerie Washi Torinoko 110"
+weight_gsm = 110
+thickness_mm = 0.17
+surface = "matt"
+material = "Washi (Japanpapier)"
+rolls_mm = [610]
+black_ink = "MBK"

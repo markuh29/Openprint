@@ -809,6 +809,13 @@ class UiTests(PipelineTestBase):
         self.assertEqual(self.call("/api/log")[0], 200)
         self.assertTrue(self.call("/api/plan")[1]["lines"])
 
+    def test_small_screen_styles_on_every_page(self):
+        code, css = self.call("/klein.css")
+        self.assertEqual(code, 200)
+        self.assertIn(b"@media", css)
+        for page in ("/", "/einlesen", "/station"):
+            self.assertIn(b'href="/klein.css"', self.call(page)[1], page)
+
     def test_scheduler_late_without_runs(self):
         self.assertTrue(self.call("/api/status")[1]["scheduler_late"])
 
@@ -970,6 +977,30 @@ class EventTests(PipelineTestBase):
             out.append(manual.print_entry(self.cfg, self.conn, e["id"]))
         return out
 
+    def test_first_connections_at_the_same_time(self):
+        """A page asks for several things at once: each column is added once, no request fails."""
+        import sqlite3
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        path = self.dir / "alt.sqlite"
+        old = sqlite3.connect(path)
+        old.executescript(db.SCHEMA)
+        old.close()
+        start = threading.Barrier(8)
+
+        def first(_):
+            start.wait()
+            conn = db.connect(path)
+            try:
+                return "pack" in {r["name"] for r in conn.execute("PRAGMA table_info(purchases)")}
+            finally:
+                conn.close()
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(list(pool.map(first, range(8))), [True] * 8)
+        conn = db.connect(path)
+        db.add_columns(conn, db.MIGRATIONS)
+        conn.close()
+
     def test_roll_pool_collects_events_until_released(self):
         from autoprint import manual, stock
         a, b = manual.new_job(self.cfg, "Weihnachtsmarkt"), manual.new_job(self.cfg, "Jubiläum")
@@ -983,6 +1014,9 @@ class EventTests(PipelineTestBase):
         pool = {p["paper"]: p for p in manual.roll_pool(self.cfg)}
         self.assertEqual((pool["canon-pro-luster"]["prints"], len(pool["canon-pro-luster"]["jobs"])), (8, 2))
         self.assertGreater(pool["canon-pro-luster"]["length_mm"], 300)
+        [shown] = pool["canon-pro-luster"]["layout"]
+        self.assertEqual(len(shown["items"]), 8)
+        self.assertAlmostEqual(shown["used"], (6 * 150 * 100 + 2 * 200 * 300) / (610 * shown["length_mm"]), 3)
         runner.run_once(self.cfg, self.conn)                       # the weekly runs leave the pool alone
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM items").fetchone()[0], 0)
 
@@ -994,6 +1028,11 @@ class EventTests(PipelineTestBase):
         self.assertEqual(manual.release_state(self.cfg, manual.load_job(self.cfg, a["id"]))[0]["status"], "unterwegs")
         [e] = self.station()["waiting"]
         self.assertEqual((e["kind"], e["count"], e["load"]["change"]), ("roll", 8, False))
+        [(plan, *_)] = manual._roll_plans(self.cfg, manual._queue_load(self.cfg)["entries"][0])   # printed as the page showed it
+        lay = self.cfg.layout
+        self.assertEqual([(i["x"], i["y"], i["w"], i["h"], i["rot"]) for i in shown["items"]],
+                         [(round(p.x + lay.side_margin_mm, 1), round(p.y + lay.lead_margin_mm, 1), p.w, p.h, p.rotated)
+                          for p in plan.packing.placements])
         self.assertEqual({(p["event"], p["copies"]) for p in e["prints"]}, {("Weihnachtsmarkt", 6), ("Jubiläum", 2)})
         self.assertFalse((self.cfg.paths.control / "manuell" / f"{eid}.json").exists())   # taken over
         self.assertEqual(manual.release_state(self.cfg, manual.load_job(self.cfg, a["id"]))[0]["status"], "wartet")

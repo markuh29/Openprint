@@ -140,21 +140,25 @@ def connect(cfg: Config) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
     key = print_db.file_key(path)
     if key not in _prepared:                      # once per process, not on every request
-        conn.executescript(SCHEMA)
-        for table, column, sql in MIGRATIONS:
-            if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
-                conn.execute(sql)
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='other_income'").fetchone():    # first version of other_money
-            conn.execute("INSERT OR IGNORE INTO other_money(order_id, name, hand_cents, updated_at)"
-                         " SELECT order_id, name, gross_cents, updated_at FROM other_income")
-            conn.execute("DROP TABLE other_income")
-        conn.execute("CREATE INDEX IF NOT EXISTS orders_user ON orders(user_id)")
-        conn.execute("CREATE INDEX IF NOT EXISTS orders_status ON orders(status)")
-        _prepared.add(key)
+        with print_db.prepare_lock:
+            if key not in _prepared:
+                print_db.use_wal(conn)
+                _prepare(conn)
+                _prepared.add(key)
     return conn
+
+
+def _prepare(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)
+    print_db.add_columns(conn, MIGRATIONS)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='other_income'").fetchone():    # first version of other_money
+        conn.execute("INSERT OR IGNORE INTO other_money(order_id, name, hand_cents, updated_at)"
+                     " SELECT order_id, name, gross_cents, updated_at FROM other_income")
+        conn.execute("DROP TABLE other_income")
+    conn.execute("CREATE INDEX IF NOT EXISTS orders_user ON orders(user_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS orders_status ON orders(status)")
 
 
 _prepared: set[tuple] = set()

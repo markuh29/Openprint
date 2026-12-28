@@ -36,7 +36,7 @@ FILL_LAST = 30              # … the average of the last ones
 NO_PRICES = {"papers": {}, "ink": {"ml_a4": None, "ml_papers": {}, "cents_ml": None, "left_ml": 0}}
 OTHER = ("manuell-", "lokal-")            # order ids of events and of imports at the printer PC
 KINDS = ("sheet_price", "buy_roll", "start_roll", "roll_price", "buy_sheets", "buy_ink", "ink_use", "fill_start", "lot_price", "lot_remove")
-FIELDS = ("lot", "percent", "chf", "supplier", "note", "bought_on", "start", "keep_old", "ml", "ml_a4", "ml_papers", "tank_ml", "tank_chf")
+FIELDS = ("lot", "percent", "chf", "pack", "supplier", "note", "bought_on", "start", "keep_old", "ml", "ml_a4", "ml_papers", "tank_ml", "tank_chf")
 
 
 class CostError(ValueError):
@@ -101,6 +101,8 @@ def check(cfg: Config, data: dict) -> dict:
             out["format"] = f"{a:g}x{b:g}"           # as stock.sheet_key
         if not out["format"] or len(out["format"]) > 30:
             raise CostError("Unbekanntes Blattformat")
+        if data.get("pack") not in (None, ""):        # sheets per box: suggested at the next purchase
+            out["pack"] = int(_num(data["pack"], 1, 10_000, "Blatt pro Packung"))
     if kind == "buy_ink":
         out["ml"] = _num(data.get("ml"), 1, 5000, "Inhalt (ml)")
     if kind == "ink_use":
@@ -140,10 +142,18 @@ def add(conn: sqlite3.Connection, kind: str, paper: str, fmt: str, amount: float
     now = db.now_iso()
     return conn.execute(
         "INSERT INTO purchases(kind, paper_id, format, amount, remaining, price_cents, supplier, note, bought_on, at, by,"
-        " state, opened_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " state, opened_at, pack) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (kind, paper, fmt, amount, amount if remaining is None else remaining, price, data.get("supplier") or "",
          data.get("note") or "", data.get("bought_on") or date.today().isoformat(), now, data.get("by") or "", state,
-         now if state == "active" else None)).lastrowid
+         now if state == "active" else None, data.get("pack"))).lastrowid
+
+
+def packs(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
+    """Sheets per box at the last purchase: {paper: {format: count}}."""
+    out: dict[str, dict[str, int]] = {}
+    for r in conn.execute("SELECT paper_id, format, pack FROM purchases WHERE kind='sheet' AND pack > 0 ORDER BY bought_on, id"):
+        out.setdefault(r["paper_id"], {})[r["format"]] = r["pack"]
+    return out
 
 
 def put_away(conn: sqlite3.Connection, paper: str, rest: float, keep: bool) -> None:

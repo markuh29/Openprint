@@ -201,12 +201,13 @@ class CostTests(PipelineTestBase):
     def test_changes_from_the_online_admin(self):
         stock.request(self.cfg, {"kind": "buy_roll", "paper": LUSTER, "mm": 30_000, "chf": "119.90", "count": 1, "start": True, "by": "Admin"})
         stock.request(self.cfg, {"kind": "buy_sheets", "paper": LUSTER, "format": "custom", "width_mm": 300, "height_mm": 300,
-                                 "count": 7, "chf": 14})
+                                 "count": 7, "chf": 14, "pack": 7})
         with self.assertRaises(stock.StockError):
             stock.request(self.cfg, {"kind": "buy_ink", "ml": 0, "chf": 1})
         runner.run_once(self.cfg, self.conn)
         lots = stock.published(self.cfg)["costs"]["lots"]
         self.assertEqual({(x["kind"], x["price_cents"], x["state"]) for x in lots}, {("roll", 11990, "active"), ("sheet", 1400, "open")})
+        self.assertEqual(next(p for p in stock.published(self.cfg)["papers"] if p["paper"] == LUSTER)["packs"]["own"], {"300x300": 7})
 
 
 class LimitTests(PipelineTestBase):

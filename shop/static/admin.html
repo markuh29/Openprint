@@ -134,6 +134,15 @@
       <div id="paperList"></div>
       <button type="button" class="btn primary" id="savePapers">Speichern</button>
       <p id="paperMsg" class="small" hidden></p>
+      <details id="catalogBox" style="margin-top:16px">
+        <summary><strong>Aus dem Katalog: Hahnemühle Photo Rag, Ilford Galerie</strong></summary>
+        <p class="muted small">Name, Gewicht und Dicke kommen von den Herstellern. Rolle in einer zweiten Breite = eigenes Papier.
+          ICC-Profil, Mediendatei und Medientyp kommen mit, wo «ICC-Profil dabei» steht. Medientyp und Schwarztinte gehören zum Profil: im Druckertreiber gleich einstellen.</p>
+        <input type="search" id="catalogFind" placeholder="Suchen, z. B. matt baumwolle" aria-label="Katalog durchsuchen">
+        <div id="catalogList" class="small"></div>
+        <button type="button" class="btn primary" id="catalogAdd" disabled>Papiere anlegen</button>
+        <p id="catalogMsg" class="small" role="status" hidden></p>
+      </details>
       <details id="newPaperBox" style="margin-top:16px">
         <summary><strong id="newPaperTitle">Papier hinzufügen</strong></summary>
         <form id="newPaper" class="new-paper">
